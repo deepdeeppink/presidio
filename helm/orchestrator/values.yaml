@@ -2,7 +2,7 @@ nameOverride: ""
 replicaCount: 1
 configRevision: "1"
 image:
-  repository: ghcr.io/deepdeeppink/presidio-orchestrator
+  repository: docker.io/deepdeeppink/presidio-orchestrator
   tag: "0.1.0"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
