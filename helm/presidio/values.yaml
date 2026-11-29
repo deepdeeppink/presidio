@@ -1,0 +1,35 @@
+nameOverride: ""
+replicaCount: 1
+configRevision: "1"
+image:
+  repository: ghcr.io/deepdeeppink/presidio-analyzer-ext
+  tag: "0.1.0"
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+existingSecret: ai-guardrails
+ca:
+  secretName: ca
+  secretKey: ca.crt
+  bundlePath: /etc/guardrails/ca/ca.crt
+presidioRules:
+  nerMode: stub
+  nerUrl: ""
+  nerModel: ""
+  nerTimeout: "120"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+presidioLlm:
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+service:
+  presidioPort: 3000

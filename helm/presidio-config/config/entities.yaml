@@ -1,0 +1,102 @@
+version: 1
+entities:
+  - entity_type: RU_PHONE_NUMBER
+    category: PERSONAL_DATA
+    description: Мобильный или городской телефон РФ
+    ner_labels: [PHONE, PHONE_NUMBER]
+    example:
+      text: "Телефон: +7 999 123-45-67"
+      value: "+7 999 123-45-67"
+  - entity_type: RU_INN
+    category: PERSONAL_DATA
+    description: ИНН физического лица из 12 цифр
+    ner_labels: [INN, RU_INN]
+    example:
+      text: "ИНН 500100732259"
+      value: "500100732259"
+  - entity_type: PERSON
+    category: PERSONAL_DATA
+    description: Полное ФИО или имя и фамилия человека
+    ner_labels: [PERSON, FULL_NAME]
+    example:
+      text: "Иван Петров"
+      value: "Иван Петров"
+  - entity_type: RU_PASSPORT
+    category: PERSONAL_DATA
+    description: Серия и номер паспорта РФ
+    ner_labels: [PASSPORT, RU_PASSPORT]
+    example:
+      text: "Паспорт 1234 567890"
+      value: "1234 567890"
+  - entity_type: RU_SNILS
+    category: PERSONAL_DATA
+    description: Номер СНИЛС
+    ner_labels: [SNILS, RU_SNILS]
+    example:
+      text: "СНИЛС 112-233-445-95"
+      value: "112-233-445-95"
+  - entity_type: EMAIL_ADDRESS
+    category: PERSONAL_DATA
+    description: Адрес электронной почты
+    ner_labels: [EMAIL, EMAIL_ADDRESS]
+    example:
+      text: "Email ivan@example.com"
+      value: "ivan@example.com"
+  - entity_type: BANK_ACCOUNT
+    category: BANKING_SECRET
+    description: Номер банковского счёта
+    ner_labels: [BANK_ACCOUNT, ACCOUNT_NUMBER]
+    example:
+      text: "Счёт 40702810000000000001"
+      value: "40702810000000000001"
+  - entity_type: CREDIT_CARD
+    category: BANKING_SECRET
+    description: Номер банковской карты
+    ner_labels: [CREDIT_CARD, CARD_NUMBER]
+    example:
+      text: "Карта 4111 1111 1111 1111"
+      value: "4111 1111 1111 1111"
+  - entity_type: IP_ADDRESS
+    category: TECHNICAL_DATA
+    description: IPv4 или IPv6-адрес вне списка исключений
+    ner_labels: [IP, IP_ADDRESS]
+    example:
+      text: "Сервер 192.168.10.20"
+      value: "192.168.10.20"
+  - entity_type: INTERNAL_URL
+    category: TECHNICAL_DATA
+    description: URL внутреннего домена Банка
+    ner_labels: [URL, INTERNAL_URL]
+    example:
+      text: "https://api.internal/health"
+      value: "https://api.internal/health"
+  - entity_type: USERNAME
+    category: TECHNICAL_DATA
+    description: Логин в распознаваемом контексте
+    ner_labels: [USERNAME, LOGIN]
+    example:
+      text: "login: ivan.petrov"
+      value: "ivan.petrov"
+  - entity_type: PASSWORD
+    category: TECHNICAL_DATA
+    description: Пароль в распознаваемом контексте, но не слово password само по себе
+    ner_labels: [PASSWORD]
+    example:
+      text: "password: SuperSecret123!"
+      value: "SuperSecret123!"
+  - entity_type: API_TOKEN
+    category: TECHNICAL_DATA
+    description: API-ключ или токен известного формата либо в распознаваемом контексте
+    ner_labels: [API_KEY, TOKEN, API_TOKEN]
+    example:
+      text: "api_key: sk-1234567890abcdef1234567890abcdef"
+      value: "sk-1234567890abcdef1234567890abcdef"
+negative_examples:
+  - "Проживает в городе Москва"
+  - "В документации используется слово password"
+ip_allowlist:
+  - 0.0.0.0
+  - 127.0.0.1
+  - 8.8.8.8
+internal_domains:
+  - internal

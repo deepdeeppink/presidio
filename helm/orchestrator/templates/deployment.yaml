@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guardrails-orchestrator
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+    app.kubernetes.io/component: orchestrator
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "ai-guardrails.name" . }}
+      app.kubernetes.io/component: orchestrator
+  template:
+    metadata:
+      annotations:
+        config/revision: {{ .Values.configRevision | quote }}
+      labels:
+        {{- include "ai-guardrails.labels" . | nindent 8 }}
+        app.kubernetes.io/component: orchestrator
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      containers:
+        - name: orchestrator
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: SERVER_ADDRESS
+              value: "0.0.0.0:8080"
+            - name: ENTITIES_PATH
+              value: /etc/guardrails/entities.yaml
+            - name: LEVEL_UP
+              value: {{ .Values.orchestrator.levelUp | quote }}
+            - name: LEVEL_DOWN
+              value: {{ .Values.orchestrator.levelDown | quote }}
+            - name: ERROR_FINDINGS_LIMIT
+              value: {{ .Values.orchestrator.errorFindingsLimit | quote }}
+            - name: FILE_SIZE_LIMIT
+              value: {{ .Values.orchestrator.fileSizeLimit | quote }}
+            - name: SESSION_HEADER
+              value: {{ .Values.orchestrator.sessionHeader | quote }}
+            - name: REQUEST_ID_HEADER
+              value: {{ .Values.orchestrator.requestIdHeader | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.orchestrator.logLevel | quote }}
+            - name: PRESIDIO_RULES_URL
+              value: "http://presidio-rules:{{ .Values.service.presidioPort }}"
+            - name: PRESIDIO_LLM_URL
+              value: "http://presidio-llm:{{ .Values.service.presidioPort }}"
+            - name: PRESIDIO_TIMEOUT
+              value: {{ .Values.orchestrator.presidioTimeout | quote }}
+            - name: TARGET_LLM_URL
+              value: {{ .Values.targetLlm.url | quote }}
+            - name: TARGET_LLM_CONNECT_TIMEOUT
+              value: {{ .Values.targetLlm.connectTimeout | quote }}
+            - name: TARGET_LLM_TLS_VERIFY
+              value: {{ .Values.targetLlm.tlsVerify | quote }}
+            - name: TIKA_URL
+              value: {{ .Values.tika.url | quote }}
+            - name: TIKA_TIMEOUT
+              value: {{ .Values.tika.timeout | quote }}
+            - name: TIKA_TLS_VERIFY
+              value: {{ .Values.tika.tlsVerify | quote }}
+            - name: S3_ENDPOINT
+              value: {{ .Values.s3.endpoint | quote }}
+            - name: S3_BUCKET
+              value: {{ .Values.s3.bucket | quote }}
+            - name: S3_REGION
+              value: {{ .Values.s3.region | quote }}
+            - name: S3_PREFIX
+              value: {{ .Values.s3.prefix | quote }}
+            - name: S3_USE_SSL
+              value: {{ .Values.s3.useSsl | quote }}
+            - name: S3_TIMEOUT
+              value: {{ .Values.s3.timeout | quote }}
+            - name: CA_SECRET_NAME
+              value: {{ .Values.ca.secretName | quote }}
+            - name: CA_SECRET_KEY
+              value: {{ .Values.ca.secretKey | quote }}
+            - name: CA_BUNDLE_PATH
+              value: {{ .Values.ca.bundlePath | quote }}
+            - name: SSL_CERT_FILE
+              value: {{ .Values.ca.bundlePath | quote }}
+            - name: TARGET_LLM_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: target-llm-key
+            - name: S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: s3-access-key-id
+            - name: S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: s3-secret-access-key
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+          resources:
+            {{- toYaml .Values.orchestrator.resources | nindent 12 }}
+          volumeMounts:
+            - name: entities
+              mountPath: /etc/guardrails/entities.yaml
+              subPath: entities.yaml
+              readOnly: true
+            - name: ca
+              mountPath: /etc/guardrails/ca
+              readOnly: true
+      volumes:
+        - name: entities
+          configMap:
+            name: guardrails-entities
+        - name: ca
+          secret:
+            secretName: {{ .Values.ca.secretName }}
+            items:
+              - key: {{ .Values.ca.secretKey }}
+                path: ca.crt

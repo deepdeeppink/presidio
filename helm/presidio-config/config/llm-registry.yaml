@@ -1,0 +1,11 @@
+supported_languages: [ru]
+global_regex_flags: 26
+recognizers:
+  - name: SpacyRecognizer
+    type: predefined
+    enabled: false
+  - name: BasicLangExtractRecognizer
+    type: predefined
+    supported_languages: [ru]
+    enabled: true
+    config_path: /etc/presidio/langextract.yaml

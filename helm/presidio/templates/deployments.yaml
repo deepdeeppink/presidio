@@ -1,0 +1,181 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presidio-rules
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+    app.kubernetes.io/component: presidio-rules
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "ai-guardrails.name" . }}
+      app.kubernetes.io/component: presidio-rules
+  template:
+    metadata:
+      annotations:
+        config/revision: {{ .Values.configRevision | quote }}
+
+      labels:
+        {{- include "ai-guardrails.labels" . | nindent 8 }}
+        app.kubernetes.io/component: presidio-rules
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      containers:
+        - name: presidio-rules
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: WORKERS
+              value: "1"
+            - name: NLP_CONF_FILE
+              value: /etc/presidio/nlp.yaml
+            - name: RECOGNIZER_REGISTRY_CONF_FILE
+              value: /etc/presidio/rules-registry.yaml
+            - name: ENTITIES_PATH
+              value: /etc/presidio/entities.yaml
+            - name: NER_MODE
+              value: {{ .Values.presidioRules.nerMode | quote }}
+            - name: NER_URL
+              value: {{ .Values.presidioRules.nerUrl | quote }}
+            - name: NER_MODEL
+              value: {{ .Values.presidioRules.nerModel | quote }}
+            - name: NER_TIMEOUT
+              value: {{ .Values.presidioRules.nerTimeout | quote }}
+            - name: SSL_CERT_FILE
+              value: {{ .Values.ca.bundlePath | quote }}
+            - name: REQUESTS_CA_BUNDLE
+              value: {{ .Values.ca.bundlePath | quote }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            {{- toYaml .Values.presidioRules.resources | nindent 12 }}
+          volumeMounts:
+            - name: entities
+              mountPath: /etc/presidio/entities.yaml
+              subPath: entities.yaml
+              readOnly: true
+            - name: config
+              mountPath: /etc/presidio/nlp.yaml
+              subPath: nlp.yaml
+              readOnly: true
+            - name: config
+              mountPath: /etc/presidio/rules-registry.yaml
+              subPath: rules-registry.yaml
+              readOnly: true
+            - name: ca
+              mountPath: /etc/guardrails/ca
+              readOnly: true
+      volumes:
+        - name: entities
+          configMap:
+            name: guardrails-entities
+        - name: config
+          configMap:
+            name: presidio-rules-config
+        - name: ca
+          secret:
+            secretName: {{ .Values.ca.secretName }}
+            items:
+              - key: {{ .Values.ca.secretKey }}
+                path: ca.crt
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presidio-llm
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+    app.kubernetes.io/component: presidio-llm
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "ai-guardrails.name" . }}
+      app.kubernetes.io/component: presidio-llm
+  template:
+    metadata:
+      annotations:
+        config/revision: {{ .Values.configRevision | quote }}
+
+      labels:
+        {{- include "ai-guardrails.labels" . | nindent 8 }}
+        app.kubernetes.io/component: presidio-llm
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      containers:
+        - name: presidio-llm
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: WORKERS
+              value: "1"
+            - name: NLP_CONF_FILE
+              value: /etc/presidio/nlp.yaml
+            - name: RECOGNIZER_REGISTRY_CONF_FILE
+              value: /etc/presidio/llm-registry.yaml
+            - name: ENTITIES_PATH
+              value: /etc/presidio/entities.yaml
+            - name: SSL_CERT_FILE
+              value: {{ .Values.ca.bundlePath | quote }}
+            - name: REQUESTS_CA_BUNDLE
+              value: {{ .Values.ca.bundlePath | quote }}
+            - name: LANGEXTRACT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: analyzer-llm-key
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            {{- toYaml .Values.presidioLlm.resources | nindent 12 }}
+          volumeMounts:
+            - name: entities
+              mountPath: /etc/presidio/entities.yaml
+              subPath: entities.yaml
+              readOnly: true
+            - name: config
+              mountPath: /etc/presidio
+              readOnly: true
+            - name: ca
+              mountPath: /etc/guardrails/ca
+              readOnly: true
+      volumes:
+        - name: entities
+          configMap:
+            name: guardrails-entities
+        - name: config
+          configMap:
+            name: presidio-llm-config
+        - name: ca
+          secret:
+            secretName: {{ .Values.ca.secretName }}
+            items:
+              - key: {{ .Values.ca.secretKey }}
+                path: ca.crt

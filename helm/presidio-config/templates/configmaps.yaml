@@ -1,0 +1,82 @@
+{{- $entities := fromYaml (.Files.Get "config/entities.yaml") -}}
+{{- $entityNames := list -}}
+{{- $entityMappings := dict -}}
+{{- $examples := list -}}
+{{- $prompt := .Files.Get "config/prompt.j2" -}}
+{{- range $entities.entities -}}
+  {{- $entityNames = append $entityNames .entity_type -}}
+  {{- $_ := set $entityMappings (lower .entity_type) .entity_type -}}
+  {{- $extraction := dict "extraction_class" .entity_type "extraction_text" .example.value "attributes" (dict "category" .category) -}}
+  {{- $examples = append $examples (dict "text" .example.text "extractions" (list $extraction)) -}}
+  {{- $prompt = printf "%s- %s: %s\n" $prompt .entity_type .description -}}
+{{- end -}}
+{{- range $entities.negative_examples -}}
+  {{- $examples = append $examples (dict "text" . "extractions" (list)) -}}
+{{- end -}}
+{{- $prompt = printf "%s\nВнутренние домены:\n" $prompt -}}
+{{- range $entities.internal_domains -}}
+  {{- $prompt = printf "%s- %s\n" $prompt . -}}
+{{- end -}}
+{{- $prompt = printf "%s\nIP-исключения:\n" $prompt -}}
+{{- range $entities.ip_allowlist -}}
+  {{- $prompt = printf "%s- %s\n" $prompt . -}}
+{{- end -}}
+{{- $provider := dict
+  "name" "openai"
+  "kwargs" (dict "base_url" .Values.presidioLlm.baseUrl)
+  "extract_params" (dict "temperature" 0 "use_schema_constraints" false "fence_output" false "max_char_buffer" 4000)
+  "language_model_params" (dict "timeout" .Values.presidioLlm.timeout)
+-}}
+{{- $model := dict "model_id" .Values.presidioLlm.model "provider" $provider -}}
+{{- $langextract := dict
+  "prompt_file" "/etc/presidio/prompt.j2"
+  "examples_file" "/etc/presidio/examples.yaml"
+  "model" $model
+  "entity_mappings" $entityMappings
+-}}
+{{- $lmRecognizer := dict
+  "supported_entities" $entityNames
+  "labels_to_ignore" (list "location" "organization" "metadata" "annotation")
+  "enable_generic_consolidation" false
+  "min_score" 0.0
+-}}
+{{- $langextractConfig := dict "lm_recognizer" $lmRecognizer "langextract" $langextract -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guardrails-entities
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+data:
+  entities.yaml: |
+    {{- .Files.Get "config/entities.yaml" | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: presidio-rules-config
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+data:
+  nlp.yaml: |
+    {{- .Files.Get "config/nlp.yaml" | nindent 4 }}
+  rules-registry.yaml: |
+    {{- .Files.Get "config/rules-registry.yaml" | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: presidio-llm-config
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+data:
+  nlp.yaml: |
+    {{- .Files.Get "config/nlp.yaml" | nindent 4 }}
+  llm-registry.yaml: |
+    {{- .Files.Get "config/llm-registry.yaml" | nindent 4 }}
+  prompt.j2: |
+    {{- $prompt | nindent 4 }}
+  examples.yaml: |
+    {{- dict "examples" $examples | toYaml | nindent 4 }}
+  langextract.yaml: |
+    {{- $langextractConfig | toYaml | nindent 4 }}

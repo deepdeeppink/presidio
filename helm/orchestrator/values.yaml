@@ -1,0 +1,48 @@
+nameOverride: ""
+replicaCount: 1
+configRevision: "1"
+image:
+  repository: ghcr.io/deepdeeppink/presidio-orchestrator
+  tag: "0.1.0"
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+existingSecret: ai-guardrails
+ca:
+  secretName: ca
+  secretKey: ca.crt
+  bundlePath: /etc/guardrails/ca/ca.crt
+orchestrator:
+  levelUp: 0.92
+  levelDown: 0.3
+  errorFindingsLimit: 3
+  fileSizeLimit: 10485760
+  sessionHeader: X-Session-Id
+  requestIdHeader: X-Request-Id
+  logLevel: INFO
+  presidioTimeout: 120s
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+targetLlm:
+  url: http://target-llm.default.svc.cluster.local:8000
+  connectTimeout: 10s
+  tlsVerify: true
+tika:
+  url: http://tika.default.svc.cluster.local:9998
+  timeout: 60s
+  tlsVerify: true
+s3:
+  endpoint: http://minio.default.svc.cluster.local:9000
+  bucket: guardrails
+  region: ""
+  prefix: guardrails
+  useSsl: false
+  timeout: 30s
+service:
+  type: ClusterIP
+  orchestratorPort: 8080
+  presidioPort: 3000

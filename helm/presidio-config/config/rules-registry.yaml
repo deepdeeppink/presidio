@@ -1,0 +1,103 @@
+supported_languages: [ru]
+global_regex_flags: 26
+recognizers:
+  - name: SpacyRecognizer
+    type: predefined
+    enabled: false
+  - name: EmailRecognizer
+    type: predefined
+    supported_languages: [ru]
+  - name: CreditCardRecognizer
+    type: predefined
+    supported_languages: [ru]
+  - name: IpRecognizer
+    type: predefined
+    supported_languages: [ru]
+  - name: ru_phone
+    type: custom
+    supported_entity: RU_PHONE_NUMBER
+    supported_language: ru
+    patterns:
+      - name: russian_phone
+        regex: "(?<!\\d)(?:\\+7|8)(?:[\\s().-]*\\d){10}(?!\\d)"
+        score: 0.96
+    context: [телефон, тел, мобильный]
+  - name: ru_inn
+    type: custom
+    supported_entity: RU_INN
+    supported_language: ru
+    patterns:
+      - name: inn_12_digits
+        regex: "(?<!\\d)\\d{12}(?!\\d)"
+        score: 0.65
+    context: [инн]
+  - name: ru_full_name_candidate
+    type: custom
+    supported_entity: PERSON
+    supported_language: ru
+    patterns:
+      - name: cyrillic_name_candidate
+        regex: "(?<![А-ЯЁа-яё])[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?(?:\\s+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?){1,2}(?![А-ЯЁа-яё])"
+        score: 0.45
+  - name: ru_passport
+    type: custom
+    supported_entity: RU_PASSPORT
+    supported_language: ru
+    patterns:
+      - name: passport_number
+        regex: "(?<!\\d)\\d{4}[ -]?\\d{6}(?!\\d)"
+        score: 0.70
+    context: [паспорт]
+  - name: ru_snils
+    type: custom
+    supported_entity: RU_SNILS
+    supported_language: ru
+    patterns:
+      - name: snils_format
+        regex: "(?<!\\d)\\d{3}[- ]?\\d{3}[- ]?\\d{3}[- ]?\\d{2}(?!\\d)"
+        score: 0.90
+    context: [снилс]
+  - name: bank_account
+    type: custom
+    supported_entity: BANK_ACCOUNT
+    supported_language: ru
+    patterns:
+      - name: account_20_digits
+        regex: "(?<!\\d)\\d{20}(?!\\d)"
+        score: 0.90
+    context: [счет, счёт, р/с]
+  - name: internal_url
+    type: custom
+    supported_entity: INTERNAL_URL
+    supported_language: ru
+    patterns:
+      - name: internal_domain
+        regex: "https?://[^\\s<>\"']+\\.internal(?:[/:?#][^\\s<>\"']*)?"
+        score: 0.95
+  - name: username_context
+    type: custom
+    supported_entity: USERNAME
+    supported_language: ru
+    patterns:
+      - name: login_assignment
+        regex: "(?i)(?:логин|login|username)\\s*[:=]\\s*[\"']?([^\\s,;\"']+)"
+        score: 0.95
+  - name: password_context
+    type: custom
+    supported_entity: PASSWORD
+    supported_language: ru
+    patterns:
+      - name: password_assignment
+        regex: "(?i)(?:пароль|password|passwd|pwd)\\s*[:=]\\s*[\"']?([^\\s,;\"']+)"
+        score: 0.99
+  - name: api_token
+    type: custom
+    supported_entity: API_TOKEN
+    supported_language: ru
+    patterns:
+      - name: known_or_context_token
+        regex: "(?i)(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|(?:api[_ -]?key|access[_ -]?token|токен)\\s*[:=]\\s*[\"']?[^\\s,;\"']+)"
+        score: 0.99
+  - name: RemoteNerRecognizer
+    type: predefined
+    supported_languages: [ru]
