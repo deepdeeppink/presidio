@@ -58,6 +58,65 @@ req = urllib.request.Request("http://<NER_URL>/v1/pii", data=body,
 print(json.dumps(json.load(urllib.request.urlopen(req, timeout=120)), ensure_ascii=False, indent=2))
 ```
 
+Результат выполнения примера:
+```
+{
+  "model": "<NER_MODEL>",
+  "results": [
+    {
+      "entities": {
+        "ru_pii_person": [
+          {
+            "text": "Иван Петров",
+            "confidence": 0.9988692402839661,
+            "start": 0,
+            "end": 11
+          }
+        ],
+        "ru_pii_location": [
+          {
+            "text": "Москва",
+            "confidence": 0.7617693543434143,
+            "start": 80,
+            "end": 86
+          }
+        ],
+        "ru_pii_date": [],
+        "ru_pii_phone": [
+          {
+            "text": "+7 999 123-45-67",
+            "confidence": 0.999737560749054,
+            "start": 21,
+            "end": 37
+          }
+        ],
+        "ru_pii_email": [],
+        "ru_pii": [
+          {
+            "text": "Иван Петров",
+            "confidence": 0.9997653365135193,
+            "start": 0,
+            "end": 11
+          },
+          {
+            "text": "112-233-445-95",
+            "confidence": 0.9995027780532837,
+            "start": 45,
+            "end": 59
+          },
+          {
+            "text": "+7 999 123-45-67",
+            "confidence": 0.9993568062782288,
+            "start": 21,
+            "end": 37
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
 2. Развернутая ДОВЕРЕННАЯ LLM-модель <LLM_MODEL> через bifrost (можно обращаться через antropic или openai) с ключом bearer <LLM_KEY>, по адресу <LLM_URL>
 
 Доверенная модель и внешняя LLM -- разные модели с разными параметрами доступа. Для обоих моделей поддерживается streaming.
