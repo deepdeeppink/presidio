@@ -3,7 +3,7 @@ entities:
   - entity_type: RU_PHONE_NUMBER
     category: PERSONAL_DATA
     description: Мобильный или городской телефон РФ
-    ner_labels: [PHONE, PHONE_NUMBER]
+    ner_labels: [PHONE, PHONE_NUMBER, ru_pii_phone]
     example:
       text: "Телефон: +7 999 123-45-67"
       value: "+7 999 123-45-67"
@@ -17,7 +17,7 @@ entities:
   - entity_type: PERSON
     category: PERSONAL_DATA
     description: Полное ФИО или имя и фамилия человека
-    ner_labels: [PERSON, FULL_NAME]
+    ner_labels: [PERSON, FULL_NAME, ru_pii_person]
     example:
       text: "Иван Петров"
       value: "Иван Петров"
@@ -38,7 +38,7 @@ entities:
   - entity_type: EMAIL_ADDRESS
     category: PERSONAL_DATA
     description: Адрес электронной почты
-    ner_labels: [EMAIL, EMAIL_ADDRESS]
+    ner_labels: [EMAIL, EMAIL_ADDRESS, ru_pii_email]
     example:
       text: "Email ivan@example.com"
       value: "ivan@example.com"
@@ -91,6 +91,10 @@ entities:
     example:
       text: "api_key: sk-1234567890abcdef1234567890abcdef"
       value: "sk-1234567890abcdef1234567890abcdef"
+ner_ignored_labels:
+  - ru_pii
+  - ru_pii_location
+  - ru_pii_date
 negative_examples:
   - "Проживает в городе Москва"
   - "В документации используется слово password"

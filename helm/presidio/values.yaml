@@ -12,7 +12,7 @@ ca:
   secretKey: ca.crt
   bundlePath: /etc/guardrails/ca/ca.crt
 presidioRules:
-  nerMode: stub
+  nerMode: http
   nerUrl: ""
   nerModel: ""
   nerTimeout: "120"
