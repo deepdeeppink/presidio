@@ -58,6 +58,8 @@ metadata:
   labels:
     {{- include "ai-guardrails.labels" . | nindent 4 }}
 data:
+  analyzer.yaml: |
+    {{- .Files.Get "config/analyzer.yaml" | nindent 4 }}
   nlp.yaml: |
     {{- .Files.Get "config/nlp.yaml" | nindent 4 }}
   rules-registry.yaml: |
@@ -70,6 +72,8 @@ metadata:
   labels:
     {{- include "ai-guardrails.labels" . | nindent 4 }}
 data:
+  analyzer.yaml: |
+    {{- .Files.Get "config/analyzer.yaml" | nindent 4 }}
   nlp.yaml: |
     {{- .Files.Get "config/nlp.yaml" | nindent 4 }}
   llm-registry.yaml: |

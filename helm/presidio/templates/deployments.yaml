@@ -35,6 +35,8 @@ spec:
               value: "3000"
             - name: WORKERS
               value: "1"
+            - name: ANALYZER_CONF_FILE
+              value: /etc/presidio/analyzer.yaml
             - name: NLP_CONF_FILE
               value: /etc/presidio/nlp.yaml
             - name: RECOGNIZER_REGISTRY_CONF_FILE
@@ -53,6 +55,12 @@ spec:
               value: {{ .Values.ca.bundlePath | quote }}
             - name: REQUESTS_CA_BUNDLE
               value: {{ .Values.ca.bundlePath | quote }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /health
@@ -67,6 +75,10 @@ spec:
             - name: entities
               mountPath: /etc/presidio/entities.yaml
               subPath: entities.yaml
+              readOnly: true
+            - name: config
+              mountPath: /etc/presidio/analyzer.yaml
+              subPath: analyzer.yaml
               readOnly: true
             - name: config
               mountPath: /etc/presidio/nlp.yaml
@@ -130,6 +142,8 @@ spec:
               value: "3000"
             - name: WORKERS
               value: "1"
+            - name: ANALYZER_CONF_FILE
+              value: /etc/presidio/analyzer.yaml
             - name: NLP_CONF_FILE
               value: /etc/presidio/nlp.yaml
             - name: RECOGNIZER_REGISTRY_CONF_FILE
@@ -145,6 +159,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.existingSecret }}
                   key: analyzer-llm-key
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /health
