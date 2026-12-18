@@ -41,7 +41,11 @@ spec:
             - name: ERROR_FINDINGS_LIMIT
               value: {{ .Values.orchestrator.errorFindingsLimit | quote }}
             - name: FILE_SIZE_LIMIT
-              value: {{ .Values.orchestrator.fileSizeLimit | quote }}
+              {{- $limit := .Values.orchestrator.fileSizeLimit | float64 }}
+              {{- if or (lt $limit 1.0) (ne $limit (float64 (int64 $limit))) }}
+              {{- fail "orchestrator.fileSizeLimit must be a positive integer in bytes" }}
+              {{- end }}
+              value: {{ $limit | int64 | quote }}
             - name: SESSION_HEADER
               value: {{ .Values.orchestrator.sessionHeader | quote }}
             - name: REQUEST_ID_HEADER
