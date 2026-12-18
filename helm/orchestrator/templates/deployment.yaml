@@ -66,18 +66,6 @@ spec:
               value: {{ .Values.tika.timeout | quote }}
             - name: TIKA_TLS_VERIFY
               value: {{ .Values.tika.tlsVerify | quote }}
-            - name: S3_ENDPOINT
-              value: {{ .Values.s3.endpoint | quote }}
-            - name: S3_BUCKET
-              value: {{ .Values.s3.bucket | quote }}
-            - name: S3_REGION
-              value: {{ .Values.s3.region | quote }}
-            - name: S3_PREFIX
-              value: {{ .Values.s3.prefix | quote }}
-            - name: S3_USE_SSL
-              value: {{ .Values.s3.useSsl | quote }}
-            - name: S3_TIMEOUT
-              value: {{ .Values.s3.timeout | quote }}
             - name: CA_SECRET_NAME
               value: {{ .Values.ca.secretName | quote }}
             - name: CA_SECRET_KEY
@@ -91,16 +79,6 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.existingSecret }}
                   key: target-llm-key
-            - name: S3_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.existingSecret }}
-                  key: s3-access-key-id
-            - name: S3_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.existingSecret }}
-                  key: s3-secret-access-key
           readinessProbe:
             httpGet:
               path: /health/ready

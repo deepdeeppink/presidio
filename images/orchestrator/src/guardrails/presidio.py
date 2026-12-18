@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 from time import perf_counter
@@ -36,7 +35,6 @@ class EntityCatalog:
         self.allow_list = document.get("ip_allowlist", [])
         if not isinstance(self.allow_list, list) or not all(isinstance(item, str) for item in self.allow_list):
             raise ConfigurationError("ip_allowlist должен быть списком строк")
-        self.digest = hashlib.sha256(raw).hexdigest()
 
 
 class PresidioClient:

@@ -69,14 +69,6 @@ class Settings:
     target_llm_key: str
     target_connect_timeout: float
     target_tls_verify: bool
-    s3_endpoint: str
-    s3_bucket: str
-    s3_access_key_id: str
-    s3_secret_access_key: str
-    s3_region: str | None
-    s3_prefix: str
-    s3_use_ssl: bool
-    s3_timeout: float
     tika_url: str
     tika_timeout: float
     tika_tls_verify: bool
@@ -118,14 +110,6 @@ class Settings:
             target_llm_key=_required(env, "TARGET_LLM_KEY"),
             target_connect_timeout=_duration(env, "TARGET_LLM_CONNECT_TIMEOUT", "10s"),
             target_tls_verify=_bool(env, "TARGET_LLM_TLS_VERIFY", True),
-            s3_endpoint=_url(_required(env, "S3_ENDPOINT"), "S3_ENDPOINT"),
-            s3_bucket=_required(env, "S3_BUCKET"),
-            s3_access_key_id=_required(env, "S3_ACCESS_KEY_ID"),
-            s3_secret_access_key=_required(env, "S3_SECRET_ACCESS_KEY"),
-            s3_region=env.get("S3_REGION", "").strip() or None,
-            s3_prefix=env.get("S3_PREFIX", "guardrails").strip("/"),
-            s3_use_ssl=_bool(env, "S3_USE_SSL", True),
-            s3_timeout=_duration(env, "S3_TIMEOUT", "30s"),
             tika_url=_url(_required(env, "TIKA_URL"), "TIKA_URL"),
             tika_timeout=_duration(env, "TIKA_TIMEOUT", "60s"),
             tika_tls_verify=_bool(env, "TIKA_TLS_VERIFY", True),
@@ -143,12 +127,8 @@ class Settings:
             self.target_llm_url,
             self.tika_url,
         ]
-        if self.s3_use_ssl:
-            urls.append(self.s3_endpoint)
         if any(urlparse(url).scheme == "https" for url in urls) and not Path(self.ca_bundle_path).is_file():
             raise ConfigurationError(f"CA bundle не найден: {self.ca_bundle_path}")
-        if urlparse(self.s3_endpoint).scheme == "https" and not self.s3_use_ssl:
-            raise ConfigurationError("S3_USE_SSL=false несовместимо с HTTPS endpoint")
 
     def ssl_context(self, enabled: bool = True) -> ssl.SSLContext | bool:
         if not enabled:

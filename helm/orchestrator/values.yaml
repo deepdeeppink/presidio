@@ -3,7 +3,7 @@ replicaCount: 1
 configRevision: "1"
 image:
   repository: docker.io/deepdeeppink/presidio-orchestrator
-  tag: "0.1.0"
+  tag: "0.2.0"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: ai-guardrails
@@ -35,13 +35,6 @@ tika:
   url: http://tika.default.svc.cluster.local:9998
   timeout: 60s
   tlsVerify: true
-s3:
-  endpoint: http://minio.default.svc.cluster.local:9000
-  bucket: guardrails
-  region: ""
-  prefix: guardrails
-  useSsl: false
-  timeout: 30s
 service:
   type: ClusterIP
   orchestratorPort: 8080

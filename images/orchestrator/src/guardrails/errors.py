@@ -1,3 +1,8 @@
+import json
+
+from .models import Decision
+
+
 class GuardrailsError(Exception):
     status_code = 503
     error_type = "internal_error"
@@ -14,11 +19,6 @@ class ConfigurationError(GuardrailsError):
 class AnalyzerUnavailable(GuardrailsError):
     status_code = 503
     error_type = "analyzer_unavailable"
-
-
-class AuditUnavailable(GuardrailsError):
-    status_code = 503
-    error_type = "audit_unavailable"
 
 
 class ContentAnalysisError(GuardrailsError):
@@ -43,6 +43,27 @@ class SensitiveDataDetected(GuardrailsError):
     status_code = 400
     error_type = "sensitive_data_detected"
 
-    def __init__(self, decision):
-        super().__init__("В запросе обнаружена информация ограниченного доступа")
-        self.decision = decision
+    def __init__(self, decision: Decision, level_up: float, limit: int):
+        findings = []
+        lines = ["В запросе обнаружена информация ограниченного доступа."]
+        total = 0
+        for analysis in decision.analyses:
+            segment = analysis.segment
+            blocking = [f for f in analysis.findings if f.score >= level_up]
+            total += len(blocking)
+            if len(findings) >= limit:
+                continue
+            blocking.sort(key=lambda f: (f.start, f.end))
+            for finding in blocking[:limit - len(findings)]:
+                findings.append(dict(finding.as_dict(), source=segment.source, path=segment.path))
+                location = segment.path or segment.source
+                value = json.dumps(finding.value, ensure_ascii=False)
+                lines.append(f"{location}, символы {finding.start + 1}–{finding.end}: {value}")
+        if total > limit:
+            lines.append(f"Ещё вхождений: {total - limit}.")
+        self.details = {
+            "findings": findings,
+            "findings_total": total,
+            "findings_truncated": total > limit,
+        }
+        super().__init__("\n".join(lines))

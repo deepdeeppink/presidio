@@ -3,7 +3,7 @@ replicaCount: 1
 configRevision: "1"
 image:
   repository: docker.io/deepdeeppink/presidio-analyzer-ext
-  tag: "0.1.0"
+  tag: "0.2.0"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: ai-guardrails
