@@ -176,10 +176,6 @@ spec:
           resources:
             {{- toYaml .Values.presidioLlm.resources | nindent 12 }}
           volumeMounts:
-            - name: entities
-              mountPath: /etc/presidio/entities.yaml
-              subPath: entities.yaml
-              readOnly: true
             - name: config
               mountPath: /etc/presidio
               readOnly: true
@@ -187,12 +183,16 @@ spec:
               mountPath: /etc/guardrails/ca
               readOnly: true
       volumes:
-        - name: entities
-          configMap:
-            name: guardrails-entities
         - name: config
-          configMap:
-            name: presidio-llm-config
+          projected:
+            sources:
+              - configMap:
+                  name: presidio-llm-config
+              - configMap:
+                  name: guardrails-entities
+                  items:
+                    - key: entities.yaml
+                      path: entities.yaml
         - name: ca
           secret:
             secretName: {{ .Values.ca.secretName }}
