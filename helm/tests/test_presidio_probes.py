@@ -27,7 +27,7 @@ class PresidioProbesTest(unittest.TestCase):
 
     def test_existing_image_can_serve_health_during_analysis(self):
         containers = self.containers()
-        for name, threads in (("presidio-rules", 2), ("presidio-llm", 4)):
+        for name, threads in (("presidio-rules", 3), ("presidio-llm", 4)):
             with self.subTest(name=name):
                 container = containers[name]
                 self.assertTrue(container["image"].endswith(":0.2.1"))
@@ -45,10 +45,10 @@ class PresidioProbesTest(unittest.TestCase):
 
     def test_overrides(self):
         containers = self.containers(
-            "presidioRules.threads=3", "presidioRules.livenessFailureThreshold=20",
+            "presidioRules.threads=2", "presidioRules.livenessFailureThreshold=20",
             "presidioLlm.threads=6", "presidioLlm.livenessFailureThreshold=21",
         )
-        for name, threads, failures in (("presidio-rules", 3, 20), ("presidio-llm", 6, 21)):
+        for name, threads, failures in (("presidio-rules", 2, 20), ("presidio-llm", 6, 21)):
             container = containers[name]
             args = next(item["value"] for item in container["env"] if item["name"] == "GUNICORN_CMD_ARGS")
             self.assertIn(f"--threads={threads}", args.split())

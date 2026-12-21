@@ -64,6 +64,7 @@ class Settings:
     presidio_rules_url: str
     presidio_llm_url: str
     presidio_timeout: float
+    presidio_rules_concurrency: int
     presidio_tls_verify: bool
     response_start_timeout: float
     target_llm_url: str
@@ -86,6 +87,7 @@ class Settings:
             level_down = float(env.get("LEVEL_DOWN", "0.3"))
             error_findings_limit = int(env.get("ERROR_FINDINGS_LIMIT", "3"))
             file_size_limit = int(_required(env, "FILE_SIZE_LIMIT"))
+            rules_concurrency = int(env.get("PRESIDIO_RULES_CONCURRENCY", "1"))
         except ValueError as exc:
             raise ConfigurationError("Числовые настройки имеют неверный формат") from exc
         if not 0 <= level_down < level_up <= 1:
@@ -94,6 +96,8 @@ class Settings:
             raise ConfigurationError("ERROR_FINDINGS_LIMIT должен быть от 1 до 100")
         if file_size_limit <= 0:
             raise ConfigurationError("FILE_SIZE_LIMIT должен быть положительным")
+        if rules_concurrency < 1:
+            raise ConfigurationError("PRESIDIO_RULES_CONCURRENCY должен быть положительным")
         settings = cls(
             server_address=env.get("SERVER_ADDRESS", "0.0.0.0:8080"),
             entities_path=env.get("ENTITIES_PATH", "/etc/guardrails/entities.yaml"),
@@ -107,6 +111,7 @@ class Settings:
             presidio_rules_url=_url(_required(env, "PRESIDIO_RULES_URL"), "PRESIDIO_RULES_URL"),
             presidio_llm_url=_url(_required(env, "PRESIDIO_LLM_URL"), "PRESIDIO_LLM_URL"),
             presidio_timeout=_duration(env, "PRESIDIO_TIMEOUT", "30s"),
+            presidio_rules_concurrency=rules_concurrency,
             presidio_tls_verify=_bool(env, "PRESIDIO_TLS_VERIFY", True),
             response_start_timeout=_duration(env, "RESPONSE_START_TIMEOUT", "140s"),
             target_llm_url=_url(_required(env, "TARGET_LLM_URL"), "TARGET_LLM_URL"),

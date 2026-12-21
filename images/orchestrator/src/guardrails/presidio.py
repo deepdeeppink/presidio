@@ -1,7 +1,9 @@
 import asyncio
 import json
 import logging
+from collections import Counter
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter
 
@@ -148,32 +150,76 @@ class PresidioClient:
         )
 
 
+def _field_group(segment: Segment) -> str:
+    # Never log arbitrary JSON keys, tool arguments or filenames.
+    if segment.source in {"query", "attachment"}:
+        return segment.source
+    parts = segment.path.split("/", 4)
+    if len(parts) < 2:
+        return "other"
+    key = parts[1]
+    if key == "messages" and len(parts) >= 4 and parts[3] in {"role", "content", "tool_calls", "name"}:
+        return f"messages.{parts[3]}"
+    if key in {"model", "messages", "tools", "functions", "metadata", "system", "instructions", "input",
+               "temperature", "top_p", "max_tokens", "max_completion_tokens", "response_format", "files"}:
+        return key
+    return "other"
+
+
 class Cascade:
     def __init__(self, settings: Settings, client: PresidioClient):
         self.settings = settings
         self.client = client
+        self._rules_slots = asyncio.Semaphore(settings.presidio_rules_concurrency)
 
     async def _analyze_layer(
         self, url: str, layer: str, segments: Iterable[Segment], request_id: str
     ) -> tuple[SegmentAnalysis, ...]:
         # /analyze receives only the text and layer-wide settings. Keep each occurrence's source and path.
         started = perf_counter()
-        logger.info("request_id=%s stage=%s start", request_id, layer)
+        ordered = tuple(segments)
+        unique: dict[str, Segment] = {}
+        for segment in ordered:
+            unique.setdefault(segment.text, segment)
+        rules = layer == "presidio_rules"
+        workers = min(len(unique), self.settings.presidio_rules_concurrency if rules else 1)
+        counts = Counter(_field_group(segment) for segment in ordered)
+        logger.info(
+            "request_id=%s stage=%s start segments=%d unique=%d workers=%d fields=%s",
+            request_id, layer, len(ordered), len(unique), workers,
+            ",".join(f"{key}={value}" for key, value in counts.items()) or "-",
+        )
+        pending = iter(unique.values())
         findings_by_text: dict[str, tuple[Finding, ...]] = {}
-        analyses = []
-        for segment in segments:
-            cached = findings_by_text.get(segment.text)
-            if cached is None:
-                result = await self.client.analyze(url, layer, segment, request_id=request_id)
-                findings_by_text[segment.text] = result.findings
+
+        async def worker() -> None:
+            # Only the bounded set of workers consumes the shared iterator, on one event loop.
+            for segment in pending:
+                async with self._rules_slots if rules else nullcontext():
+                    result = await self.client.analyze(url, layer, segment, request_id=request_id)
+                    findings_by_text[segment.text] = result.findings
+
+        try:
+            if workers <= 1:
+                await worker()
             else:
-                result = SegmentAnalysis(layer, segment, cached)
-            analyses.append(result)
+                try:
+                    async with asyncio.TaskGroup() as group:
+                        for _ in range(workers):
+                            group.create_task(worker())
+                except* AnalyzerUnavailable as failures:
+                    raise failures.exceptions[0]
+        finally:
+            if len(findings_by_text) != len(unique):
+                logger.warning(
+                    "request_id=%s stage=%s stopped completed=%d planned=%d elapsed=%.3fs",
+                    request_id, layer, len(findings_by_text), len(unique), perf_counter() - started,
+                )
         logger.info(
             "request_id=%s stage=%s done calls=%d elapsed=%.3fs",
             request_id, layer, len(findings_by_text), perf_counter() - started,
         )
-        return tuple(analyses)
+        return tuple(SegmentAnalysis(layer, segment, findings_by_text[segment.text]) for segment in ordered)
 
     async def analyze(self, segments: tuple[Segment, ...], *, request_id: str = "-") -> Decision:
         rules = await self._analyze_layer(

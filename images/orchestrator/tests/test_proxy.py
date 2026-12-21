@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import os
 import threading
 import time
@@ -21,6 +22,17 @@ class Target(BaseHTTPRequestHandler):
             time.sleep(1)
             return
         self.send_response(self.server.status)
+        if mode == "negotiate":
+            encoding = self.headers.get("Accept-Encoding", "")
+            self.server.encodings.append(encoding)
+            data = b'{"reply": "ok"}'
+            if "gzip" in encoding:
+                data = gzip.compress(data, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if mode == "events":
             self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -50,18 +62,20 @@ class ProxyTest(unittest.TestCase):
 
     def setUp(self):
         self.server.requests = []
+        self.server.encodings = []
         self.server.mode = "reply"
         self.server.status = 200
         self.body = b'{ "model":"test", "messages":[{"role":"user","content":"what model are you?"}], "stream":false }'
         self.headers = {"Content-Type": "application/json", "X-Request-Id": "test-001"}
         self.path = "/v1/chat/completions"
 
-    def client(self, deadline="10s"):
+    def client(self, deadline="10s", concurrency=2):
         env = dict.fromkeys(("PRESIDIO_RULES_URL", "PRESIDIO_LLM_URL", "TIKA_URL"), "http://localhost")
         env.update(
             TARGET_LLM_URL=f"http://127.0.0.1:{self.server.server_port}/v1",
             TARGET_LLM_KEY="private-key", FILE_SIZE_LIMIT="1000",
             TARGET_LLM_READ_TIMEOUT="250ms", RESPONSE_START_TIMEOUT=deadline,
+            PRESIDIO_RULES_CONCURRENCY=str(concurrency),
             ENTITIES_PATH=str(Path(__file__).resolve().parents[3] / "helm/presidio-config/config/entities.yaml"),
         )
         with patch.dict(os.environ, env, clear=True):
@@ -82,7 +96,8 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(self.server.requests, [(self.path, self.body)])
         self.assertEqual(response.content, b'{"reply": "ok"}')
         log = "\n".join(logs.output)
-        self.assertIn("request_id=test-001 stage=presidio_rules done calls=3", log)
+        self.assertIn("request_id=test-001 stage=presidio_rules done calls=1", log)
+        self.assertIn("segments=1 unique=1 workers=1 fields=messages.content=1", log)
         self.assertIn("request_id=test-001 stage=target_headers status=200", log)
         self.assertIn("request_id=test-001 stage=target_body done bytes=15", log)
         self.assertNotIn("what model", log)
@@ -98,6 +113,31 @@ class ProxyTest(unittest.TestCase):
                 self.assertEqual(response.json()["error"]["code"], "upstream_timeout")
         self.assertEqual(len(self.server.requests), 2)
 
+    def test_plain_curl_receives_uncompressed_json(self):
+        self.server.mode = "negotiate"
+        client = self.client()
+        client.headers.pop("accept-encoding", None)
+        response = client.post(self.path, content=self.body, headers=self.headers)
+        self.assertNotIn("accept-encoding", response.request.headers)
+        self.assertEqual(self.server.encodings, ["identity"])
+        self.assertNotIn("content-encoding", response.headers)
+        self.assertEqual(response.content, b'{"reply": "ok"}')
+        self.assertEqual(int(response.headers["content-length"]), len(response.content))
+        self.assertEqual(self.server.requests, [(self.path, self.body)])
+
+    def test_preserve_explicit_accept_encoding_and_compressed_response(self):
+        self.server.mode = "negotiate"
+        client = self.client()
+        for encoding in ("gzip", "identity", ""):
+            with self.subTest(encoding=encoding):
+                headers = {**self.headers, "Accept-Encoding": encoding}
+                response = client.post(self.path, content=self.body, headers=headers)
+                self.assertEqual(self.server.encodings[-1], encoding)
+                self.assertEqual(response.headers.get("content-encoding"), "gzip" if encoding == "gzip" else None)
+                self.assertEqual(response.content, b'{"reply": "ok"}')
+                wire = gzip.compress(response.content, mtime=0) if encoding == "gzip" else response.content
+                self.assertEqual(int(response.headers["content-length"]), len(wire))
+
     def test_empty_success_is_a_gateway_error_and_upstream_status_is_preserved(self):
         client = self.client()
         self.server.mode = "empty"
@@ -111,7 +151,10 @@ class ProxyTest(unittest.TestCase):
     def test_stream_keeps_first_and_later_chunks(self):
         self.server.mode = "events"
         body = self.body.replace(b"false", b"true")
-        response = self.client().post("/v1/messages", content=body, headers=self.headers)
+        with self.assertLogs("guardrails.proxy") as captured:
+            response = self.client().post("/v1/messages", content=body, headers=self.headers)
+        self.assertIn("encoding=identity sse=True", captured.output[0])
+        self.assertIn("stage=target_body first bytes=", captured.output[1])
         self.assertEqual(self.server.requests, [("/v1/messages", body)])
         self.assertEqual(response.content, b"data: first\n\ndata: second\n\n")
 
@@ -123,7 +166,86 @@ class ProxyTest(unittest.TestCase):
             return SegmentAnalysis(layer, segment, ())
 
         client.app.state.cascade.client.analyze = slow
-        response = client.post(self.path, content=self.body, headers=self.headers)
+        with self.assertLogs("guardrails.presidio") as captured:
+            response = client.post("/v1/responses", json={"input": ["one", "two", "three"]}, headers=self.headers)
+        self.assertIn("stage=presidio_rules stopped completed=", captured.output[-1])
+        self.assertIn("planned=3", captured.output[-1])
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["error"]["code"], "analyzer_unavailable")
         self.assertEqual(self.server.requests, [])
+
+    def test_analysis_failure_cancels_sibling_and_prevents_forwarding(self):
+        from guardrails.errors import AnalyzerUnavailable
+
+        client = self.client()
+        started = asyncio.Event()
+        stopped = []
+
+        async def analyze(url, layer, segment, *, request_id):
+            if segment.path == "/input/0":
+                await started.wait()
+                raise AnalyzerUnavailable("test failure")
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            finally:
+                stopped.append(segment.path)
+
+        client.app.state.cascade.client.analyze = analyze
+        response = client.post("/v1/responses", json={"input": ["one", "two", "three"]}, headers=self.headers)
+        self.assertEqual(stopped, ["/input/1"])
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["message"], "test failure")
+        self.assertEqual(self.server.requests, [])
+
+    def test_parallel_rules_restore_order_and_check_duplicates_once(self):
+        from guardrails.models import Finding
+
+        client = self.client()
+        calls = []
+        second = asyncio.Event()
+
+        async def detect(url, layer, segment, *, request_id):
+            calls.append(segment.text)
+            if segment.text == "first":
+                await second.wait()
+            else:
+                second.set()
+            finding = Finding("PERSON", "PERSONAL_DATA", .99, "test", segment.text, 0, len(segment.text))
+            return SegmentAnalysis(layer, segment, (finding,))
+
+        client.app.state.cascade.client.analyze = detect
+        with self.assertLogs("guardrails.presidio") as captured:
+            response = client.post(self.path, json={"input": ["first", "second", "first"], "private-key": "x"},
+                                   headers=self.headers)
+        self.assertCountEqual(calls, ["first", "second", "private-key: x"])
+        self.assertEqual(response.status_code, 400)
+        error = response.json()["error"]
+        self.assertEqual(error["findings_total"], 4)
+        self.assertEqual([f["path"] for f in error["findings"]], ["/input/0", "/input/1", "/input/2"])
+        self.assertIn("segments=4 unique=3 workers=2 fields=input=3,other=1", captured.output[0])
+        self.assertNotIn("private-key", "\n".join(captured.output))
+        self.assertEqual(self.server.requests, [])
+
+    def test_rules_limit_is_shared_across_requests(self):
+        from guardrails.models import Segment
+
+        cascade = self.client().app.state.cascade
+        active = peak = 0
+
+        async def analyze(url, layer, segment, *, request_id):
+            nonlocal active, peak
+            active += 1
+            peak = max(active, peak)
+            await asyncio.sleep(.01)
+            active -= 1
+            return SegmentAnalysis(layer, segment, ())
+
+        async def concurrent_requests():
+            cascade.client.analyze = analyze
+            segments = tuple(Segment(str(i), "request", "/input") for i in range(8))
+            return await asyncio.gather(*(cascade.analyze(segments) for _ in range(3)))
+
+        decisions = asyncio.run(concurrent_requests())
+        self.assertEqual(peak, 2)
+        self.assertTrue(all(d.allowed and len(d.analyses) == 8 for d in decisions))

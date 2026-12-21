@@ -58,6 +58,12 @@ spec:
               value: "http://presidio-llm:{{ .Values.service.presidioPort }}"
             - name: PRESIDIO_TIMEOUT
               value: {{ .Values.orchestrator.presidioTimeout | quote }}
+            - name: PRESIDIO_RULES_CONCURRENCY
+              {{- $concurrency := .Values.orchestrator.presidioRulesConcurrency | toString }}
+              {{- if not (regexMatch "^[1-9][0-9]*$" $concurrency) }}
+              {{- fail "orchestrator.presidioRulesConcurrency must be a positive integer" }}
+              {{- end }}
+              value: {{ $concurrency | quote }}
             - name: RESPONSE_START_TIMEOUT
               value: {{ .Values.orchestrator.responseStartTimeout | quote }}
             - name: TARGET_LLM_URL

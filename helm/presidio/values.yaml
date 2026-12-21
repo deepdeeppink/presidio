@@ -12,8 +12,8 @@ ca:
   secretKey: ca.crt
   bundlePath: /etc/guardrails/ca/ca.crt
 presidioRules:
-  # Keep /health available during a slow NER call without adding worker processes.
-  threads: 2
+  # Two concurrent /analyze calls from one orchestrator plus capacity for /health.
+  threads: 3
   livenessFailureThreshold: 18
   nerMode: http
   nerUrl: ""

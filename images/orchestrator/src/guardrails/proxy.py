@@ -38,6 +38,9 @@ class LLMProxy:
             url += "?" + query.decode("latin-1")
         skipped = _SKIPPED_REQUEST | {self.settings.session_header.lower()}
         headers = [(key, value) for key, value in request.headers.items() if key.lower() not in skipped]
+        # We relay raw bytes. Do not advertise HTTPX's decoders on the caller's behalf.
+        if "accept-encoding" not in request.headers:
+            headers.append(("accept-encoding", "identity"))
         headers.append(("authorization", f"Bearer {self.settings.target_llm_key}"))
         started = perf_counter()
         try:
@@ -54,13 +57,21 @@ class LLMProxy:
                 )
                 elapsed = perf_counter() - started
                 UPSTREAM_DURATION.observe(elapsed)
+                encoding = response.headers.get("content-encoding", "identity").lower()
+                sse = response.headers.get("content-type", "").partition(";")[0].strip().lower() == "text/event-stream"
                 logger.info(
-                    "request_id=%s stage=target_headers status=%d elapsed=%.3fs",
+                    "request_id=%s stage=target_headers status=%d elapsed=%.3fs encoding=%s sse=%s",
                     request_id, response.status_code, elapsed,
+                    encoding if encoding in {"identity", "gzip", "deflate", "br", "zstd"} else "other", sse,
                 )
                 # Resolve an early disconnect or a stalled first byte before committing HTTP status.
                 chunks = response.aiter_raw()
                 first = await anext(chunks, b"")
+                if sse and first:
+                    logger.info(
+                        "request_id=%s stage=target_body first bytes=%d elapsed=%.3fs",
+                        request_id, len(first), perf_counter() - started,
+                    )
                 if not first and request.method == "POST" and request.url.path.endswith(_GENERATION_PATHS):
                     logger.warning("request_id=%s stage=target_body status=%d bytes=0", request_id, response.status_code)
                     if response.status_code == 200:

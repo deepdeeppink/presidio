@@ -31,6 +31,7 @@ _ARCHIVE_TYPES = {
 _RAW_TEXT_KEYS = {"content", "text", "input", "output", "arguments"}
 _MEDIA_BLOCKS = {"image", "image_url", "input_image", "audio", "input_audio"}
 _DOCUMENT_BLOCKS = {"document", "file", "input_file"}
+_MESSAGE_PATH = re.compile(r"/(?:messages|input)/[0-9]+")
 # A data URI can also occur in Markdown, serialized tool arguments or file metadata.
 _MEDIA_HEADER = re.compile(
     r"data:(?:image|audio)/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,",
@@ -93,6 +94,7 @@ class ContentExtractor:
         file_numbers: Iterator[int],
         path: str,
         key_name: str | None = None,
+        request_root: str = "",
     ) -> None:
         if value is None or isinstance(value, bool):
             return
@@ -107,7 +109,7 @@ class ContentExtractor:
             return
         if isinstance(value, list):
             for index, item in enumerate(value):
-                await self._walk_json(item, segments, file_numbers, _pointer(path, index))
+                await self._walk_json(item, segments, file_numbers, _pointer(path, index), request_root=request_root)
             return
         if not isinstance(value, dict):
             raise ContentAnalysisError("Неподдерживаемое значение в JSON-запросе")
@@ -119,9 +121,17 @@ class ContentExtractor:
             block_type in _MEDIA_BLOCKS or key_name == "input_audio"
             or media_type.startswith(("image/", "audio/"))
         )
+        message = block_type in {"", "message"} and _MESSAGE_PATH.fullmatch(path, len(request_root))
         for key, item in value.items():
             if item is None:
                 continue
+            # Only skip routing metadata. Tool schemas, arguments and results can
+            # contain user data under the very same keys.
+            if isinstance(item, str):
+                if key == "model" and path == request_root:
+                    continue
+                if key == "role" and message:
+                    continue
             item_path = _pointer(path, key)
             if (
                 is_media and key in {"data", "file_data"} and isinstance(item, str)
@@ -139,7 +149,7 @@ class ContentExtractor:
                     await self._embedded_file(item.get("data"), value, item.get("media_type"), segments, file_numbers)
                 if is_media or block_type in _DOCUMENT_BLOCKS:
                     item = {k: v for k, v in item.items() if k != "data"}
-            await self._walk_json(item, segments, file_numbers, item_path, key)
+            await self._walk_json(item, segments, file_numbers, item_path, key, request_root)
 
     async def _embedded_file(
         self, encoded: str, file: dict, media_type: str | None,
@@ -173,10 +183,15 @@ class ContentExtractor:
                 if text:
                     segments.append(Segment(text, "attachment", name))
             else:
+                if key == "model":
+                    continue
                 text = str(value)
                 if key in {"metadata", "request", "document"}:
                     try:
-                        await self._walk_json(json.loads(text), segments, file_numbers, f"/{key}")
+                        await self._walk_json(
+                            json.loads(text), segments, file_numbers, f"/{key}",
+                            request_root="/request" if key == "request" else "",
+                        )
                         continue
                     except json.JSONDecodeError:
                         pass

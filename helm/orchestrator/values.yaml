@@ -3,7 +3,7 @@ replicaCount: 1
 configRevision: "3"
 image:
   repository: docker.io/deepdeeppink/presidio-orchestrator
-  tag: "0.2.5"
+  tag: "0.2.6"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: guardrails
@@ -20,6 +20,8 @@ orchestrator:
   requestIdHeader: X-Request-Id
   logLevel: INFO
   presidioTimeout: 120s
+  # Total concurrent rules calls per orchestrator process. Leave capacity for /health.
+  presidioRulesConcurrency: 2
   # Shared budget for extraction, all checks and the start of the target response.
   responseStartTimeout: 140s
   resources:

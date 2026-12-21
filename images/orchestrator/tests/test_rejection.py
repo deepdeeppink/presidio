@@ -128,7 +128,7 @@ class RejectionTest(unittest.TestCase):
             return await connect_tcp(*args, **kwargs)
 
         with self.client, patch("anyio.connect_tcp", side_effect=fail_once) as connect:
-            body = {"messages": [{"role": "user", "content": "ping again"}]}
+            body = {"model": "openai/gpt-5.4-nano", "messages": [{"role": "user", "content": "ping again"}]}
             for _ in range(2):
                 response = self.client.post("/v1/chat/completions", json=body)
                 self.assertEqual(response.status_code, 200)
@@ -136,8 +136,8 @@ class RejectionTest(unittest.TestCase):
             self.assertEqual(connect.await_count, 2)
         self.assertTrue(pool.is_closed)
         self.assertEqual(len({addr for addr, _, _ in requests}), 1)
-        self.assertEqual([path for _, path, _ in requests], ["/analyze"] * 4)
-        self.assertEqual([text for _, _, text in requests], ["role: user", "ping again"] * 2)
+        self.assertEqual([path for _, path, _ in requests], ["/analyze"] * 2)
+        self.assertEqual([text for _, _, text in requests], ["ping again"] * 2)
         self.assertEqual(self.app.state.proxy.forward.await_count, 2)
 
     def test_lost_analyze_response_is_not_replayed(self):
@@ -203,6 +203,42 @@ class RejectionTest(unittest.TestCase):
         self.assertIn("понедельник", calls["presidio_rules"])
         self.assertEqual(calls["presidio_llm"], [question])
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
+
+    def test_routing_fields_are_forwarded_without_analysis(self):
+        for endpoint, key in (("/v1/chat/completions", "messages"), ("/v1/messages", "messages"),
+                              ("/v1/responses", "input")):
+            with self.subTest(endpoint=endpoint):
+                calls = self._record_checks({"ping again": .5}, {})
+                body = {"model": "test/model", key: [{"role": "user", "content": "ping again"}], "stream": True}
+                request = self.client.build_request("POST", endpoint, json=body)
+                raw = request.read()
+                self.assertEqual(self.client.send(request).status_code, 200)
+                self.assertEqual(calls, {"presidio_rules": ["ping again"], "presidio_llm": ["ping again"]})
+                self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
+
+    def test_model_and_role_inside_tool_data_remain_checked(self):
+        calls = self._record_checks({"role: private": .99}, {})
+        body = {"model": "routing", "messages": [
+            {"role": "assistant", "tool_calls": [{"function": {"arguments": {"model": "secret"}}}]},
+            {"role": "tool", "content": {"role": "private"}},
+        ]}
+        response = self.client.post("/v1/chat/completions", json=body)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(calls["presidio_rules"], ["model: secret", "role: private"])
+        self.assertEqual(response.json()["error"]["findings"][0]["path"], "/messages/1/content/role")
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_multipart_model_skipped_but_metadata_and_content_checked(self):
+        calls = self._record_checks({}, {})
+        request = self.client.build_request("POST", "/v1/files", files={
+            "model": (None, "routing"),
+            "metadata": (None, '{"model":"private"}'),
+            "request": (None, '{"model":"routing","messages":[{"role":"user","content":"ping again"}]}'),
+        })
+        raw = request.read()
+        self.assertEqual(self.client.send(request).status_code, 200)
+        self.assertEqual(calls["presidio_rules"], ["model: private", "ping again"])
+        self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
 
     def test_later_block_prevents_any_llm_calls(self):
         calls = self._record_checks({"Иван": .50, "Пётр": .92}, {})

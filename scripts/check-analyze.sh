@@ -4,14 +4,18 @@
 kubectl -n "${1:-${NS:?Set NS to the orchestrator namespace}}" exec -i \
     "${2:-deployment/guardrails-orchestrator}" -c orchestrator -- python -u - <<'PY'
 import asyncio
+import json
 import logging
 import os
 import time
 
+from starlette.requests import Request
+
 from guardrails.config import Settings
+from guardrails.content import ContentExtractor
 from guardrails.errors import AnalyzerUnavailable
-from guardrails.models import Segment
 from guardrails.presidio import EntityCatalog, PresidioClient
+from guardrails.tika import TikaClient
 
 
 class Timings(logging.Handler):
@@ -41,18 +45,21 @@ def causes(exc):
 async def main():
     settings = Settings.from_env()
     client = PresidioClient(settings, EntityCatalog(settings.entities_path))
+    request = Request({"type": "http", "method": "POST", "path": "/v1/chat/completions",
+                       "query_string": b"", "headers": [(b"content-type", b"application/json")]})
+    body = {"model": "openai/gpt-5.4-nano", "messages": [{"role": "user", "content": "ping again"}], "stream": False}
+    segments = await ContentExtractor(settings, TikaClient(settings)).extract(request, json.dumps(body).encode())
     timings = Timings()
     logger = logging.getLogger("httpcore")
     logger.addHandler(timings)
     logger.setLevel(logging.DEBUG)
     print("Source:", os.environ.get("HOSTNAME", "orchestrator"))
     try:
-        for field, text in (("model", "model: openai/gpt-5.4-nano"),
-                            ("role", "role: user"), ("content", "what model are you?")):
+        for segment in segments:
             timings.start = time.monotonic()
-            print(time.strftime("%H:%M:%SZ", time.gmtime()), field, f"text_chars={len(text)}")
+            print(time.strftime("%H:%M:%SZ", time.gmtime()), segment.path, f"text_chars={len(segment.text)}")
             try:
-                await client.analyze(settings.presidio_rules_url, "presidio_rules", Segment(text, "request", ""))
+                await client.analyze(settings.presidio_rules_url, "presidio_rules", segment)
             except AnalyzerUnavailable as exc:
                 print(f"  +{time.monotonic() - timings.start:.3f}s FAILED", " -> ".join(causes(exc)))
                 return 1
