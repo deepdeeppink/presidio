@@ -13,7 +13,7 @@
 {{- range $entities.negative_examples -}}
   {{- $examples = append $examples (dict "text" . "extractions" (list)) -}}
 {{- end -}}
-{{- $prompt = printf "%s\nВнутренние домены:\n" $prompt -}}
+{{- $prompt = printf "%s\nПодстроки в имени хоста для INTERNAL_URL\n" $prompt -}}
 {{- range $entities.internal_domains -}}
   {{- $prompt = printf "%s- %s\n" $prompt . -}}
 {{- end -}}

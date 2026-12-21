@@ -1,6 +1,6 @@
 nameOverride: ""
 replicaCount: 1
-configRevision: "2"
+configRevision: "3"
 image:
   repository: docker.io/deepdeeppink/presidio-analyzer-ext
   tag: "0.2.1"
@@ -12,6 +12,9 @@ ca:
   secretKey: ca.crt
   bundlePath: /etc/guardrails/ca/ca.crt
 presidioRules:
+  # Keep /health available during a slow NER call without adding worker processes.
+  threads: 2
+  livenessFailureThreshold: 18
   nerMode: http
   nerUrl: ""
   nerModel: ""

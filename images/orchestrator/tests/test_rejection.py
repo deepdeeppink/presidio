@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 import unittest
 from dataclasses import replace
@@ -172,3 +174,108 @@ class RejectionTest(unittest.TestCase):
         segment = analyze.await_args.args[2]
         self.assertEqual((segment.path, segment.text), ("sample.txt", "sample content"))
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
+
+    def test_image_metadata_and_caption_checked_without_sending_binary(self):
+        extractor = self.app.state.extractor
+        extractor.settings = replace(extractor.settings, file_size_limit=1024 * 1024)
+        extractor.tika.extract = AsyncMock()
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(1024 * 1024 - 8)).decode()
+        uri = "data:image/png;base64," + png
+        caption = '<attached_files><file content_type="image/png" name="screenshot.png"/></attached_files>\nОпиши'
+        calls = self._record_checks({caption: .5}, {})
+        body = {
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": caption},
+                {"type": "image_url", "image_url": {"url": uri, "detail": "low"}},
+            ]}],
+            "files": [{"type": "file", "content_type": "image/png", "url": uri, "name": "screenshot.png"}],
+            "stream": True,
+        }
+        request = self.client.build_request("POST", "/v1/chat/completions", json=body)
+        original = request.read()
+        self.assertEqual(self.client.send(request).status_code, 200)
+        self.assertIn(caption, calls["presidio_rules"])
+        self.assertIn("name: screenshot.png", calls["presidio_rules"])
+        self.assertEqual(calls["presidio_llm"], [caption])
+        self.assertTrue(all(len(text) <= len(caption) for text in calls["presidio_rules"]))
+        extractor.tika.extract.assert_not_awaited()
+        self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
+
+    def test_media_payloads_are_excluded_but_document_text_is_checked(self):
+        data = base64.b64encode(b"binary-data").decode()
+        uri = "data:image/png;base64," + data
+        calls = self._record_checks({}, {})
+        self.app.state.extractor.tika.extract = AsyncMock()
+        for path, block in (
+            ("/v1/messages", {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}),
+            ("/v1/chat/completions", {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}),
+            ("/v1/chat/completions", {"type": "file", "file": {"file_data": uri}}),
+            ("/v1/responses", {"type": "input_image", "image_url": uri}),
+            ("/v1/responses", {"type": "input_file", "file_data": uri}),
+        ):
+            with self.subTest(path=path, block=block):
+                body = {"input": [block]} if path == "/v1/responses" else {"messages": [{"content": [block]}]}
+                self.assertEqual(self.client.post(path, json=body).status_code, 200)
+        self.assertFalse(any(data in text for text in calls["presidio_rules"]))
+        self.app.state.extractor.tika.extract.assert_not_awaited()
+        text = {"type": "input_file", "file_data": "data:text/plain;base64," + data}
+        self.assertEqual(self.client.post("/v1/responses", json={"input": [text]}).status_code, 200)
+        self.assertIn("binary-data", calls["presidio_rules"])
+
+    def test_media_urls_are_checked_as_text(self):
+        url = "https://files.uralsibbank.ru/scan.png"
+        self.app.state.extractor.tika.extract = AsyncMock()
+        for block, expected in (
+            ({"type": "image_url", "image_url": {"url": url}}, "url: " + url),
+            ({"type": "input_image", "image_url": url}, "image_url: " + url),
+            ({"type": "image", "source": {"type": "url", "url": url}}, "url: " + url),
+            ({"content_type": "image/png", "data": url}, "data: " + url),
+        ):
+            with self.subTest(block=block):
+                self._record_checks({expected: .99}, {})
+                response = self.client.post("/v1/messages", json={"messages": [{"content": [block]}]})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(url, response.json()["error"]["message"])
+        self.app.state.extractor.tika.extract.assert_not_awaited()
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_file_references_and_plain_tool_data_remain_text(self):
+        calls = self._record_checks({}, {})
+        body = {"input": [
+            {"type": "input_file", "file_id": "file-1", "file_data": None},
+            {"type": "function_call_output", "output": {"data": "ordinary tool output"}},
+        ]}
+        self.assertEqual(self.client.post("/v1/responses", json=body).status_code, 200)
+        self.assertIn("file_id: file-1", calls["presidio_rules"])
+        self.assertIn("data: ordinary tool output", calls["presidio_rules"])
+
+    def test_inline_media_preserves_surrounding_text_and_original_offsets(self):
+        uri = "data:image/png;base64,aW1hZ2U="
+        text = f"Описание ![фото]({uri}) Иван"
+        tool = json.dumps({"preview": uri, "note": "note"})
+        calls = self._record_checks({") Иван": .5}, {") Иван": .99})
+        body = {"messages": [{"content": text, "tool_calls": [{"function": {"arguments": tool}}]}]}
+        response = self.client.post("/v1/chat/completions", json=body)
+        self.assertEqual(response.status_code, 400)
+        finding, = response.json()["error"]["findings"]
+        self.assertEqual(text[finding["start"]:finding["end"]], ") Иван")
+        self.assertEqual(finding["path"], "/messages/0/content")
+        self.assertIn("Описание ![фото](", calls["presidio_rules"])
+        self.assertTrue(any("note" in part for part in calls["presidio_rules"]))
+        self.assertFalse(any("aW1hZ2U=" in part for part in calls["presidio_rules"]))
+        self.assertEqual(calls["presidio_llm"], [") Иван"])
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_invalid_or_oversized_inline_media_fails_closed(self):
+        calls = self._record_checks({}, {})
+        for data, status in (("bad!", 422), ("", 422), (base64.b64encode(bytes(1001)).decode(), 413),
+                             (base64.b64encode(bytes(2000)).decode(), 413)):
+            for block in (
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}},
+                {"type": "image", "source": {"type": "base64", "data": data, "media_type": "image/png"}},
+            ):
+                with self.subTest(size=len(data), kind=block["type"]):
+                    response = self.client.post("/v1/messages", json={"messages": [{"content": [block]}]})
+                    self.assertEqual(response.status_code, status)
+        self.assertEqual(calls["presidio_rules"], [])
+        self.app.state.proxy.forward.assert_not_awaited()

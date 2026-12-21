@@ -44,6 +44,30 @@ class RemoteNerTest(unittest.TestCase):
                     results = engine.analyze(text=text, language="ru", entities=["PERSON"])
                     self.assertEqual([(r.entity_type, r.score) for r in results], expected)
 
+    def test_internal_url_matches_uralsib_in_host_only(self):
+        engine = AnalyzerEngineProvider(
+            CONFIG / "analyzer.yaml", CONFIG / "nlp.yaml", CONFIG / "rules-registry.yaml"
+        ).create_engine()
+        self.urlopen.side_effect = lambda *args, **kwargs: response({})
+        for url in (
+            "https://uralsib.ru",
+            "http://portal.UralSib.local:8080/report?id=7#totals",
+            "https://api.uralsibbank.ru/health",
+            "https://my-uralsib-app.example.org",
+        ):
+            with self.subTest(url=url):
+                text = f'Открыть "{url}"'
+                result, = engine.analyze(text=text, language="ru", entities=["INTERNAL_URL"])
+                self.assertEqual(text[result.start:result.end], url)
+                self.assertEqual(result.score, .95)
+        for text in (
+            "https://portal.internal/report", "https://example.org/uralsib",
+            "https://example.org?q=uralsib", "https://example.org#uralsib",
+            "https://uralsib@example.org", "слово uralsib",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(engine.analyze(text=text, language="ru", entities=["INTERNAL_URL"]), [])
+
     def test_windows_cover_long_input_and_keep_global_offsets_and_max_score(self):
         phone = "+7 999 123-45-67"
         # One phone crosses the first cut, one occurs in two windows, one ends at EOF.

@@ -7,6 +7,7 @@ class Segment:
     text: str
     source: str
     path: str
+    offset: int = 0  # Position of this text after an inline media attachment.
 
 
 @dataclass(frozen=True)

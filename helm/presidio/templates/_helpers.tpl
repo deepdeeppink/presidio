@@ -16,3 +16,34 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
       name: {{ .Values.existingSecret }}
       key: target-llm-key
 {{- end -}}
+
+{{- define "ai-guardrails.gunicorn" -}}
+- name: WORKERS
+  value: "1"
+- name: GUNICORN_CMD_ARGS
+  value: "--worker-class=gthread --threads={{ .threads }}"
+{{- end -}}
+
+{{- define "ai-guardrails.probes" -}}
+startupProbe:
+  httpGet:
+    path: /health
+    port: http
+  timeoutSeconds: 3
+  periodSeconds: 5
+  failureThreshold: 24
+readinessProbe:
+  httpGet:
+    path: /health
+    port: http
+  timeoutSeconds: 5
+  periodSeconds: 10
+  failureThreshold: 3
+livenessProbe:
+  httpGet:
+    path: /health
+    port: http
+  timeoutSeconds: 5
+  periodSeconds: 10
+  failureThreshold: {{ .livenessFailureThreshold }}
+{{- end -}}

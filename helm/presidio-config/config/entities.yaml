@@ -64,11 +64,11 @@ entities:
       value: "192.168.10.20"
   - entity_type: INTERNAL_URL
     category: TECHNICAL_DATA
-    description: URL внутреннего домена Банка
+    description: HTTP- или HTTPS-ссылка с указанной в конфигурации подстрокой в имени хоста
     ner_labels: [URL, INTERNAL_URL]
     example:
-      text: "https://api.internal/health"
-      value: "https://api.internal/health"
+      text: "https://api.uralsibbank.ru/health"
+      value: "https://api.uralsibbank.ru/health"
   - entity_type: USERNAME
     category: TECHNICAL_DATA
     description: Логин в распознаваемом контексте
@@ -105,4 +105,4 @@ ip_allowlist:
   - 127.0.0.1
   - 8.8.8.8
 internal_domains:
-  - internal
+  - uralsib

@@ -1,9 +1,9 @@
 nameOverride: ""
 replicaCount: 1
-configRevision: "2"
+configRevision: "3"
 image:
   repository: docker.io/deepdeeppink/presidio-orchestrator
-  tag: "0.2.2"
+  tag: "0.2.3"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: guardrails

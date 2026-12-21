@@ -3,13 +3,15 @@
 {{- if or (not (regexMatch "^[1-9][0-9]*$" $size)) (not (regexMatch "^[1-9][0-9]*$" $overlap)) (ge (int $overlap) (int $size)) -}}
   {{- fail "presidioRules requires positive integers with nerChunkOverlap < nerChunkSize" -}}
 {{- end -}}
-{{- $threads := .Values.presidioLlm.threads | toString -}}
-{{- if or (not (regexMatch "^[1-9][0-9]*$" $threads)) (lt (int $threads) 2) -}}
-  {{- fail "presidioLlm.threads must be an integer >= 2 so /health can run during /analyze" -}}
-{{- end -}}
-{{- $failures := .Values.presidioLlm.livenessFailureThreshold | toString -}}
-{{- if not (regexMatch "^[1-9][0-9]*$" $failures) -}}
-  {{- fail "presidioLlm.livenessFailureThreshold must be a positive integer" -}}
+{{- range $name := list "presidioRules" "presidioLlm" -}}
+  {{- $settings := index $.Values $name -}}
+  {{- $threads := $settings.threads | toString -}}
+  {{- if or (not (regexMatch "^[1-9][0-9]*$" $threads)) (lt (int $threads) 2) -}}
+    {{- fail (printf "%s.threads must be an integer >= 2 so /health can run during /analyze" $name) -}}
+  {{- end -}}
+  {{- if not (regexMatch "^[1-9][0-9]*$" ($settings.livenessFailureThreshold | toString)) -}}
+    {{- fail (printf "%s.livenessFailureThreshold must be a positive integer" $name) -}}
+  {{- end -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -46,8 +48,7 @@ spec:
           env:
             - name: PORT
               value: "3000"
-            - name: WORKERS
-              value: "1"
+            {{- include "ai-guardrails.gunicorn" .Values.presidioRules | nindent 12 }}
             - name: ANALYZER_CONF_FILE
               value: /etc/presidio/analyzer.yaml
             - name: NLP_CONF_FILE
@@ -72,20 +73,7 @@ spec:
               value: {{ .Values.ca.bundlePath | quote }}
             - name: REQUESTS_CA_BUNDLE
               value: {{ .Values.ca.bundlePath | quote }}
-          startupProbe:
-            httpGet:
-              path: /health
-              port: http
-            periodSeconds: 5
-            failureThreshold: 24
-          readinessProbe:
-            httpGet:
-              path: /health
-              port: http
-          livenessProbe:
-            httpGet:
-              path: /health
-              port: http
+          {{- include "ai-guardrails.probes" .Values.presidioRules | nindent 10 }}
           resources:
             {{- toYaml .Values.presidioRules.resources | nindent 12 }}
           volumeMounts:
@@ -157,10 +145,7 @@ spec:
           env:
             - name: PORT
               value: "3000"
-            - name: WORKERS
-              value: "1"
-            - name: GUNICORN_CMD_ARGS
-              value: "--worker-class=gthread --threads={{ $threads }}"
+            {{- include "ai-guardrails.gunicorn" .Values.presidioLlm | nindent 12 }}
             - name: ANALYZER_CONF_FILE
               value: /etc/presidio/analyzer.yaml
             - name: NLP_CONF_FILE
@@ -178,27 +163,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.existingSecret }}
                   key: analyzer-llm-key
-          startupProbe:
-            httpGet:
-              path: /health
-              port: http
-            timeoutSeconds: 3
-            periodSeconds: 5
-            failureThreshold: 24
-          readinessProbe:
-            httpGet:
-              path: /health
-              port: http
-            timeoutSeconds: 5
-            periodSeconds: 10
-            failureThreshold: 3
-          livenessProbe:
-            httpGet:
-              path: /health
-              port: http
-            timeoutSeconds: 5
-            periodSeconds: 10
-            failureThreshold: {{ $failures }}
+          {{- include "ai-guardrails.probes" .Values.presidioLlm | nindent 10 }}
           resources:
             {{- toYaml .Values.presidioLlm.resources | nindent 12 }}
           volumeMounts:

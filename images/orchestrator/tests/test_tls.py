@@ -9,6 +9,7 @@ from unittest.mock import patch
 import httpx
 
 from guardrails.config import Settings
+from guardrails.errors import AnalyzerUnavailable
 from guardrails.models import Segment
 from guardrails.presidio import PresidioClient
 from guardrails.tika import TikaClient
@@ -44,3 +45,14 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
     def test_https_rejects_invalid_internal_ca(self):
         with self.assertRaises(ssl.SSLError):
             self.settings.ssl_context(self.settings.target_llm_url)
+
+    async def test_transport_error_logs_size_without_content_or_path(self):
+        client = PresidioClient(self.settings, SimpleNamespace(names=(), allow_list=[]))
+        segment = Segment("private", "attachment", "private.png")
+        with patch.object(httpx.AsyncClient, "post", side_effect=httpx.ReadTimeout("private")):
+            with self.assertLogs("guardrails.presidio", level="WARNING") as logs:
+                with self.assertRaises(AnalyzerUnavailable):
+                    await client.analyze(self.settings.presidio_rules_url, "presidio_rules", segment)
+        self.assertIn("layer=presidio_rules source=attachment text_chars=7", logs.output[0])
+        self.assertIn("error=ReadTimeout", logs.output[0])
+        self.assertNotIn("private", logs.output[0])

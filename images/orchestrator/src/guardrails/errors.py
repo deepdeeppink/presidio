@@ -56,12 +56,16 @@ class SensitiveDataDetected(GuardrailsError):
                 continue
             blocking.sort(key=lambda f: (f.start, f.end))
             for finding in blocking[:limit - len(findings)]:
-                findings.append(dict(finding.as_dict(), source=segment.source, path=segment.path, stage=stage))
+                start = segment.offset + finding.start
+                end = segment.offset + finding.end
+                findings.append(dict(
+                    finding.as_dict(), source=segment.source, path=segment.path, stage=stage, start=start, end=end,
+                ))
                 value = json.dumps(finding.value, ensure_ascii=False)
                 probability = f"{finding.score:.2%}".replace(".", ",")
                 lines.append(
                     f"{finding.entity_type} ({stage}), вероятность {probability}, "
-                    f"символы {finding.start + 1}–{finding.end}: {value}"
+                    f"символы {start + 1}–{end}: {value}"
                 )
         if total > limit:
             lines.append(f"Ещё вхождений: {total - limit}.")

@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Iterable
 from pathlib import Path
 from time import perf_counter
@@ -13,6 +14,7 @@ from .models import Decision, Finding, Segment, SegmentAnalysis
 
 
 _CATEGORIES = {"PERSONAL_DATA", "BANKING_SECRET", "TECHNICAL_DATA"}
+logger = logging.getLogger(__name__)
 
 
 class EntityCatalog:
@@ -63,6 +65,10 @@ class PresidioClient:
                     },
                 )
         except (httpx.HTTPError, OSError) as exc:
+            logger.warning(
+                "Сбой /analyze layer=%s source=%s text_chars=%d elapsed=%.3fs error=%s",
+                layer, segment.source, len(segment.text), perf_counter() - started, type(exc).__name__,
+            )
             raise AnalyzerUnavailable(f"{layer} недоступен") from exc
         finally:
             ANALYSIS_DURATION.labels(layer=layer).observe(perf_counter() - started)

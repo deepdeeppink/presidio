@@ -72,7 +72,7 @@ recognizers:
     supported_language: ru
     patterns:
       - name: internal_domain
-        regex: "https?://[^\\s<>\"']+\\.internal(?:[/:?#][^\\s<>\"']*)?"
+        regex: "(?i)https?://(?:[^\\s<>\"'/?#@]+@)?[\\w.-]*uralsib[\\w.-]*(?::\\d+)?(?![\\w.@:-])(?:[/?#][^\\s<>\"']*)?"
         score: 0.95
   - name: username_context
     type: custom
