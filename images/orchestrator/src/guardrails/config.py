@@ -65,9 +65,11 @@ class Settings:
     presidio_llm_url: str
     presidio_timeout: float
     presidio_tls_verify: bool
+    response_start_timeout: float
     target_llm_url: str
     target_llm_key: str
     target_connect_timeout: float
+    target_read_timeout: float
     target_tls_verify: bool
     tika_url: str
     tika_timeout: float
@@ -106,9 +108,11 @@ class Settings:
             presidio_llm_url=_url(_required(env, "PRESIDIO_LLM_URL"), "PRESIDIO_LLM_URL"),
             presidio_timeout=_duration(env, "PRESIDIO_TIMEOUT", "30s"),
             presidio_tls_verify=_bool(env, "PRESIDIO_TLS_VERIFY", True),
+            response_start_timeout=_duration(env, "RESPONSE_START_TIMEOUT", "140s"),
             target_llm_url=_url(_required(env, "TARGET_LLM_URL"), "TARGET_LLM_URL"),
             target_llm_key=_required(env, "TARGET_LLM_KEY"),
             target_connect_timeout=_duration(env, "TARGET_LLM_CONNECT_TIMEOUT", "10s"),
+            target_read_timeout=_duration(env, "TARGET_LLM_READ_TIMEOUT", "120s"),
             target_tls_verify=_bool(env, "TARGET_LLM_TLS_VERIFY", True),
             tika_url=_url(_required(env, "TIKA_URL"), "TIKA_URL"),
             tika_timeout=_duration(env, "TIKA_TIMEOUT", "60s"),

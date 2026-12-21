@@ -1,11 +1,15 @@
 import base64
 import json
 import os
+import socket
 import unittest
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import AsyncMock, patch
 
+import anyio
 from fastapi.testclient import TestClient
 
 from starlette.responses import Response
@@ -32,7 +36,7 @@ class RejectionTest(unittest.TestCase):
         self.body = {"messages": [{"content": "Я: Иван Лев"}]}
 
     def test_protocols(self):
-        async def analyze(url, layer, segment):
+        async def analyze(url, layer, segment, *, request_id):
             findings = tuple(
                 Finding("EMAIL_ADDRESS", "PERSONAL_DATA", score, "test", segment.text[a:b], a, b)
                 for a, b, score in [(0, 6, .5), (14, 20, .99), (7, 13, .92)]
@@ -59,7 +63,7 @@ class RejectionTest(unittest.TestCase):
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_llm_rejection_shows_only_final_stage(self):
-        async def analyze(url, layer, segment):
+        async def analyze(url, layer, segment, *, request_id):
             score = .5 if layer == "presidio_rules" else .998869
             finding = Finding("PERSON", "PERSONAL_DATA", score, "test", "Иван Лев", 3, 11)
             return SegmentAnalysis(layer, segment, (finding,))
@@ -82,10 +86,89 @@ class RejectionTest(unittest.TestCase):
         self.assertNotIn("Иван", response.json()["error"]["message"])
         self.app.state.proxy.forward.assert_not_awaited()
 
+    def _start_analyzer(self, *, drop_response=False):
+        requests = []
+
+        class Analyzer(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.client_address, self.path, body["text"]))
+                if drop_response:
+                    self.close_connection = True
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"[]")
+
+            def log_message(self, *args):
+                pass
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Analyzer))
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        cascade = self.app.state.cascade
+        cascade.settings = replace(cascade.settings, presidio_rules_url=url)
+        return requests
+
+    def test_ping_again_recovers_and_reuses_connection_without_replaying_text(self):
+        requests = self._start_analyzer()
+        cascade = self.app.state.cascade
+        self.app.state.proxy.forward.return_value = Response(status_code=200)
+        connect_tcp = anyio.connect_tcp
+
+        async def fail_once(*args, **kwargs):
+            if connect.await_count == 1:
+                raise ConnectionRefusedError(111, "offline")
+            return await connect_tcp(*args, **kwargs)
+
+        with self.client, patch("anyio.connect_tcp", side_effect=fail_once) as connect:
+            body = {"messages": [{"role": "user", "content": "ping again"}]}
+            for _ in range(2):
+                response = self.client.post("/v1/chat/completions", json=body)
+                self.assertEqual(response.status_code, 200)
+            pool = cascade.client._clients[cascade.settings.presidio_rules_url]
+            self.assertEqual(connect.await_count, 2)
+        self.assertTrue(pool.is_closed)
+        self.assertEqual(len({addr for addr, _, _ in requests}), 1)
+        self.assertEqual([path for _, path, _ in requests], ["/analyze"] * 4)
+        self.assertEqual([text for _, _, text in requests], ["role: user", "ping again"] * 2)
+        self.assertEqual(self.app.state.proxy.forward.await_count, 2)
+
+    def test_lost_analyze_response_is_not_replayed(self):
+        requests = self._start_analyzer(drop_response=True)
+        with self.client:
+            response = self.client.post("/v1/chat/completions", json={"messages": [{"content": "ping again"}]})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual([text for _, _, text in requests], ["ping again"])
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_dns_or_tcp_failure_keeps_request_closed_and_logs_safe_cause(self):
+        body = {"messages": [{"content": "ping again"}]}
+        with self.client:
+            for error in (socket.gaierror(-3, "private"), ConnectionRefusedError(111, "private")):
+                with self.subTest(error=type(error).__name__), patch("anyio.connect_tcp", side_effect=error) as connect:
+                    with self.assertLogs("guardrails.presidio", level="WARNING") as logs:
+                        response = self.client.post(
+                            "/v1/chat/completions", json=body, headers={"X-Request-Id": "ping-test"},
+                        )
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json()["error"]["code"], "analyzer_unavailable")
+                    self.assertEqual(connect.await_count, 3)
+                    self.assertIn(f"cause={type(error).__name__} errno={error.errno} request_id=ping-test", logs.output[0])
+                    self.assertNotIn("ping again", logs.output[0])
+                    self.assertNotIn("private", logs.output[0])
+        self.app.state.proxy.forward.assert_not_awaited()
+
     def _record_checks(self, rules, llm):
         calls = {"presidio_rules": [], "presidio_llm": []}
 
-        async def analyze(url, layer, segment):
+        async def analyze(url, layer, segment, *, request_id):
             calls[layer].append(segment.text)
             scores = rules if layer == "presidio_rules" else llm
             score = scores.get(segment.text)
@@ -159,7 +242,7 @@ class RejectionTest(unittest.TestCase):
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_file_analyzed_and_forwarded_unchanged(self):
-        async def allow(url, layer, segment):
+        async def allow(url, layer, segment, *, request_id):
             return SegmentAnalysis(layer, segment, ())
 
         analyze = AsyncMock(side_effect=allow)

@@ -35,8 +35,16 @@ class UpstreamUnavailable(GuardrailsError):
     status_code = 502
     error_type = "upstream_error"
 
+    def __init__(self, message: str = "Внешняя LLM недоступна"):
+        super().__init__(message)
+
+
+class UpstreamTimeout(GuardrailsError):
+    status_code = 504
+    error_type = "upstream_timeout"
+
     def __init__(self):
-        super().__init__("Внешняя LLM недоступна")
+        super().__init__("Истекло время ожидания ответа внешней LLM")
 
 
 class SensitiveDataDetected(GuardrailsError):

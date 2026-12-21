@@ -1,5 +1,8 @@
+import asyncio
 import logging
 import uuid
+from contextlib import asynccontextmanager
+from time import perf_counter
 from typing import Any
 
 from fastapi import FastAPI
@@ -13,6 +16,7 @@ from .errors import (
     AnalyzerUnavailable,
     GuardrailsError,
     SensitiveDataDetected,
+    UpstreamTimeout,
 )
 from .metrics import REQUESTS
 from .presidio import Cascade, EntityCatalog, PresidioClient
@@ -55,9 +59,18 @@ def create_app() -> FastAPI:
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     catalog = EntityCatalog(settings.entities_path)
     extractor = ContentExtractor(settings, TikaClient(settings))
-    cascade = Cascade(settings, PresidioClient(settings, catalog))
+    presidio = PresidioClient(settings, catalog)
+    cascade = Cascade(settings, presidio)
     proxy = LLMProxy(settings)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            await presidio.aclose()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.catalog = catalog
     app.state.extractor = extractor
@@ -79,21 +92,38 @@ def create_app() -> FastAPI:
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def gateway(request: Request, path: str = "") -> Response:
         request_id = request.headers.get(settings.request_id_header) or uuid.uuid4().hex
+        started = perf_counter()
+        stage = "request"
         try:
             raw_body = await request.body()
-            segments = await extractor.extract(request, raw_body)
-            decision = await cascade.analyze(segments)
-            if not decision.allowed:
-                error = SensitiveDataDetected(decision, settings.level_up, settings.error_findings_limit)
-                REQUESTS.labels(outcome="blocked").inc()
-                return _error_response(request, error, request_id)
-            response = await proxy.forward(request, raw_body)
+            async with asyncio.timeout(settings.response_start_timeout):
+                stage = "extract"
+                logger.info("request_id=%s stage=extract", request_id)
+                segments = await extractor.extract(request, raw_body)
+                stage = "presidio"
+                decision = await cascade.analyze(segments, request_id=request_id)
+                if not decision.allowed:
+                    error = SensitiveDataDetected(decision, settings.level_up, settings.error_findings_limit)
+                    REQUESTS.labels(outcome="blocked").inc()
+                    return _error_response(request, error, request_id)
+                stage = "target_llm"
+                logger.info("request_id=%s stage=target_llm elapsed=%.3fs", request_id, perf_counter() - started)
+                response = await proxy.forward(request, raw_body, request_id=request_id)
             REQUESTS.labels(outcome="allowed").inc()
             return response
-        except GuardrailsError as exc:
-            logger.warning("Запрос %s отклонён: %s", request_id, exc.error_type)
-            REQUESTS.labels(outcome=exc.error_type).inc()
-            return _error_response(request, exc, request_id)
+        except (GuardrailsError, TimeoutError) as exc:
+            if isinstance(exc, TimeoutError):
+                error = UpstreamTimeout() if stage == "target_llm" else AnalyzerUnavailable(
+                    "Истекло время проверки запроса"
+                )
+            else:
+                error = exc
+            logger.warning(
+                "request_id=%s stage=%s elapsed=%.3fs error=%s status=%d",
+                request_id, stage, perf_counter() - started, error.error_type, error.status_code,
+            )
+            REQUESTS.labels(outcome=error.error_type).inc()
+            return _error_response(request, error, request_id)
         except Exception:
             logger.exception("Внутренняя ошибка обработки запроса %s", request_id)
             error = AnalyzerUnavailable("Внутренняя ошибка проверки запроса")

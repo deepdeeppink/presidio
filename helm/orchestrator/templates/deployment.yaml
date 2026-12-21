@@ -58,10 +58,14 @@ spec:
               value: "http://presidio-llm:{{ .Values.service.presidioPort }}"
             - name: PRESIDIO_TIMEOUT
               value: {{ .Values.orchestrator.presidioTimeout | quote }}
+            - name: RESPONSE_START_TIMEOUT
+              value: {{ .Values.orchestrator.responseStartTimeout | quote }}
             - name: TARGET_LLM_URL
               value: {{ .Values.targetLlm.url | quote }}
             - name: TARGET_LLM_CONNECT_TIMEOUT
               value: {{ .Values.targetLlm.connectTimeout | quote }}
+            - name: TARGET_LLM_READ_TIMEOUT
+              value: {{ .Values.targetLlm.readTimeout | quote }}
             - name: TARGET_LLM_TLS_VERIFY
               value: {{ .Values.targetLlm.tlsVerify | quote }}
             - name: TIKA_URL

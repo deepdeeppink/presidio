@@ -1,3 +1,5 @@
+import logging
+from contextlib import AsyncExitStack
 from time import perf_counter
 
 import httpx
@@ -5,7 +7,7 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from .config import Settings
-from .errors import UpstreamUnavailable
+from .errors import UpstreamTimeout, UpstreamUnavailable
 from .metrics import UPSTREAM_DURATION
 from .net import api_url
 
@@ -21,13 +23,15 @@ _HOP_BY_HOP = {
     "upgrade",
 }
 _SKIPPED_REQUEST = _HOP_BY_HOP | {"host", "content-length", "authorization", "x-api-key"}
+_GENERATION_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages")
+logger = logging.getLogger(__name__)
 
 
 class LLMProxy:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    async def forward(self, request: Request, raw_body: bytes) -> StreamingResponse:
+    async def forward(self, request: Request, raw_body: bytes, *, request_id: str) -> StreamingResponse:
         url = api_url(self.settings.target_llm_url, request.url.path)
         query = request.scope.get("query_string", b"")
         if query:
@@ -35,32 +39,63 @@ class LLMProxy:
         skipped = _SKIPPED_REQUEST | {self.settings.session_header.lower()}
         headers = [(key, value) for key, value in request.headers.items() if key.lower() not in skipped]
         headers.append(("authorization", f"Bearer {self.settings.target_llm_key}"))
+        started = perf_counter()
         try:
-            client = httpx.AsyncClient(
-                timeout=httpx.Timeout(None, connect=self.settings.target_connect_timeout),
-                verify=self.settings.ssl_context(url, self.settings.target_tls_verify),
-                trust_env=False,
-            )
-            upstream_request = client.build_request(request.method, url, headers=headers, content=raw_body)
-            started = perf_counter()
-            try:
-                response = await client.send(upstream_request, stream=True)
-            except Exception:
-                await client.aclose()
-                raise
-            UPSTREAM_DURATION.observe(perf_counter() - started)
+            async with AsyncExitStack() as stack:
+                client = await stack.enter_async_context(httpx.AsyncClient(
+                    timeout=httpx.Timeout(
+                        self.settings.target_read_timeout, connect=self.settings.target_connect_timeout,
+                    ),
+                    verify=self.settings.ssl_context(url, self.settings.target_tls_verify),
+                    trust_env=False,
+                ))
+                response = await stack.enter_async_context(
+                    client.stream(request.method, url, headers=headers, content=raw_body)
+                )
+                elapsed = perf_counter() - started
+                UPSTREAM_DURATION.observe(elapsed)
+                logger.info(
+                    "request_id=%s stage=target_headers status=%d elapsed=%.3fs",
+                    request_id, response.status_code, elapsed,
+                )
+                # Resolve an early disconnect or a stalled first byte before committing HTTP status.
+                chunks = response.aiter_raw()
+                first = await anext(chunks, b"")
+                if not first and request.method == "POST" and request.url.path.endswith(_GENERATION_PATHS):
+                    logger.warning("request_id=%s stage=target_body status=%d bytes=0", request_id, response.status_code)
+                    if response.status_code == 200:
+                        raise UpstreamUnavailable("Внешняя LLM вернула пустой ответ")
+                resources = stack.pop_all()
         except (httpx.HTTPError, OSError) as exc:
+            logger.warning(
+                "request_id=%s stage=target_llm error=%s elapsed=%.3fs",
+                request_id, type(exc).__name__, perf_counter() - started,
+            )
+            if isinstance(exc, httpx.TimeoutException):
+                raise UpstreamTimeout() from exc
             raise UpstreamUnavailable() from exc
         response_headers = {
             key: value for key, value in response.headers.items() if key.lower() not in _HOP_BY_HOP
         }
 
         async def stream():
-            try:
-                async for chunk in response.aiter_raw():
-                    yield chunk
-            finally:
-                await response.aclose()
-                await client.aclose()
+            async with resources:
+                size = len(first)
+                if first:
+                    yield first
+                try:
+                    async for chunk in chunks:
+                        size += len(chunk)
+                        yield chunk
+                except (httpx.HTTPError, OSError) as exc:
+                    logger.warning(
+                        "request_id=%s stage=target_body error=%s bytes=%d elapsed=%.3fs",
+                        request_id, type(exc).__name__, size, perf_counter() - started,
+                    )
+                    raise
+                logger.info(
+                    "request_id=%s stage=target_body done bytes=%d elapsed=%.3fs",
+                    request_id, size, perf_counter() - started,
+                )
 
         return StreamingResponse(stream(), status_code=response.status_code, headers=response_headers)

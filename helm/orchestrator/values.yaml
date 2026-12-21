@@ -3,7 +3,7 @@ replicaCount: 1
 configRevision: "3"
 image:
   repository: docker.io/deepdeeppink/presidio-orchestrator
-  tag: "0.2.3"
+  tag: "0.2.5"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: guardrails
@@ -20,6 +20,8 @@ orchestrator:
   requestIdHeader: X-Request-Id
   logLevel: INFO
   presidioTimeout: 120s
+  # Shared budget for extraction, all checks and the start of the target response.
+  responseStartTimeout: 140s
   resources:
     requests:
       cpu: 200m
@@ -30,6 +32,7 @@ orchestrator:
 targetLlm:
   url: http://target-llm.default.svc.cluster.local:8000
   connectTimeout: 10s
+  readTimeout: 120s
   tlsVerify: true
 tika:
   url: http://tika.default.svc.cluster.local:9998

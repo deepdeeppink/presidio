@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from collections.abc import Iterable
@@ -15,6 +16,22 @@ from .models import Decision, Finding, Segment, SegmentAnalysis
 
 _CATEGORIES = {"PERSONAL_DATA", "BANKING_SECRET", "TECHNICAL_DATA"}
 logger = logging.getLogger(__name__)
+
+
+def _network_cause(error: BaseException) -> BaseException:
+    # HTTPX and httpcore wrap the OS error. Never log the exception message or URL.
+    seen = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, BaseExceptionGroup):
+            error = error.exceptions[0]
+        elif isinstance(error, TimeoutError) or (isinstance(error, OSError) and error.errno is not None):
+            break
+        elif cause := error.__cause__ or error.__context__:
+            error = cause
+        else:
+            break
+    return error
 
 
 class EntityCatalog:
@@ -44,16 +61,36 @@ class PresidioClient:
     def __init__(self, settings: Settings, catalog: EntityCatalog):
         self.settings = settings
         self.catalog = catalog
+        self._clients: dict[str, httpx.AsyncClient] = {}
 
-    async def analyze(self, base_url: str, layer: str, segment: Segment) -> SegmentAnalysis:
-        started = perf_counter()
-        try:
-            async with httpx.AsyncClient(
-                timeout=self.settings.presidio_timeout,
+    def _client(self, base_url: str) -> httpx.AsyncClient:
+        if base_url not in self._clients:
+            # Only retry connection establishment, never replay a submitted /analyze.
+            transport = httpx.AsyncHTTPTransport(
                 verify=self.settings.ssl_context(base_url, self.settings.presidio_tls_verify),
                 trust_env=False,
-            ) as client:
-                response = await client.post(
+                retries=2,
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=1.0),
+            )
+            timeout = self.settings.presidio_timeout
+            self._clients[base_url] = httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)),
+                trust_env=False,
+            )
+        return self._clients[base_url]
+
+    async def aclose(self) -> None:
+        await asyncio.gather(*(client.aclose() for client in self._clients.values()))
+        self._clients.clear()
+
+    async def analyze(
+        self, base_url: str, layer: str, segment: Segment, *, request_id: str = "-"
+    ) -> SegmentAnalysis:
+        started = perf_counter()
+        try:
+            async with asyncio.timeout(self.settings.presidio_timeout):
+                response = await self._client(base_url).post(
                     f"{base_url}/analyze",
                     json={
                         "text": segment.text,
@@ -65,9 +102,12 @@ class PresidioClient:
                     },
                 )
         except (httpx.HTTPError, OSError) as exc:
+            cause = _network_cause(exc)
             logger.warning(
-                "Сбой /analyze layer=%s source=%s text_chars=%d elapsed=%.3fs error=%s",
+                "Сбой /analyze layer=%s source=%s text_chars=%d elapsed=%.3fs error=%s "
+                "cause=%s errno=%s request_id=%s",
                 layer, segment.source, len(segment.text), perf_counter() - started, type(exc).__name__,
+                type(cause).__name__, getattr(cause, "errno", None), request_id,
             )
             raise AnalyzerUnavailable(f"{layer} недоступен") from exc
         finally:
@@ -114,24 +154,30 @@ class Cascade:
         self.client = client
 
     async def _analyze_layer(
-        self, url: str, layer: str, segments: Iterable[Segment]
+        self, url: str, layer: str, segments: Iterable[Segment], request_id: str
     ) -> tuple[SegmentAnalysis, ...]:
         # /analyze receives only the text and layer-wide settings. Keep each occurrence's source and path.
+        started = perf_counter()
+        logger.info("request_id=%s stage=%s start", request_id, layer)
         findings_by_text: dict[str, tuple[Finding, ...]] = {}
         analyses = []
         for segment in segments:
             cached = findings_by_text.get(segment.text)
             if cached is None:
-                result = await self.client.analyze(url, layer, segment)
+                result = await self.client.analyze(url, layer, segment, request_id=request_id)
                 findings_by_text[segment.text] = result.findings
             else:
                 result = SegmentAnalysis(layer, segment, cached)
             analyses.append(result)
+        logger.info(
+            "request_id=%s stage=%s done calls=%d elapsed=%.3fs",
+            request_id, layer, len(findings_by_text), perf_counter() - started,
+        )
         return tuple(analyses)
 
-    async def analyze(self, segments: tuple[Segment, ...]) -> Decision:
+    async def analyze(self, segments: tuple[Segment, ...], *, request_id: str = "-") -> Decision:
         rules = await self._analyze_layer(
-            self.settings.presidio_rules_url, "presidio_rules", (s for s in segments if s.text.strip())
+            self.settings.presidio_rules_url, "presidio_rules", (s for s in segments if s.text.strip()), request_id
         )
         if any(analysis.score >= self.settings.level_up for analysis in rules):
             return Decision(False, "presidio_rules", rules)
@@ -144,6 +190,6 @@ class Cascade:
         if not candidates:
             return Decision(True, "presidio_rules", rules)
 
-        llm = await self._analyze_layer(self.settings.presidio_llm_url, "presidio_llm", candidates)
+        llm = await self._analyze_layer(self.settings.presidio_llm_url, "presidio_llm", candidates, request_id)
         allowed = all(analysis.score < self.settings.level_up for analysis in llm)
         return Decision(allowed, "presidio_llm", llm)
