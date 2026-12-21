@@ -17,7 +17,6 @@ entities:
   - entity_type: PERSON
     category: PERSONAL_DATA
     description: Полное ФИО или имя и фамилия человека
-    ner_labels: [PERSON, FULL_NAME, ru_pii_person]
     example:
       text: "Иван Петров"
       value: "Иван Петров"
@@ -92,6 +91,9 @@ entities:
       text: "api_key: sk-1234567890abcdef1234567890abcdef"
       value: "sk-1234567890abcdef1234567890abcdef"
 ner_ignored_labels:
+  - PERSON
+  - FULL_NAME
+  - ru_pii_person
   - ru_pii
   - ru_pii_location
   - ru_pii_date

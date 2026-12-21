@@ -32,13 +32,25 @@ class RemoteNerTest(unittest.TestCase):
         self.urlopen = self.enterContext(patch("urllib.request.urlopen"))
         self.recognizer = ner.RemoteNerRecognizer()
 
+    def test_person_labels_do_not_block_single_word_or_override_name_rule(self):
+        engine = AnalyzerEngineProvider(
+            CONFIG / "analyzer.yaml", CONFIG / "nlp.yaml", CONFIG / "rules-registry.yaml"
+        ).create_engine()
+        for label in ("PERSON", "full_name", "ru_pii_person"):
+            for text, expected in (("челленджу", []), ("Иван Петров", [("PERSON", .45)])):
+                with self.subTest(label=label, text=text):
+                    findings = [{"text": text, "start": 0, "end": len(text), "confidence": 1.0}]
+                    self.urlopen.return_value = response({label: findings, "ru_pii": findings})
+                    results = engine.analyze(text=text, language="ru", entities=["PERSON"])
+                    self.assertEqual([(r.entity_type, r.score) for r in results], expected)
+
     def test_windows_cover_long_input_and_keep_global_offsets_and_max_score(self):
-        name = "Иван Петров"
-        # One name crosses the first cut, one occurs in two windows, one ends at EOF.
-        positions = [505, 820, 1270 - len(name)]
+        phone = "+7 999 123-45-67"
+        # One phone crosses the first cut, one occurs in two windows, one ends at EOF.
+        positions = [505, 820, 1270 - len(phone)]
         chars = list("📝" + "я" * 1269)
         for start in positions:
-            chars[start:start + len(name)] = name
+            chars[start:start + len(phone)] = phone
         text = "".join(chars)
         sent = []
 
@@ -47,23 +59,23 @@ class RemoteNerTest(unittest.TestCase):
             window = json.loads(request.data)["text"]
             sent.append(window)
             findings = []
-            start = window.find(name)
+            start = window.find(phone)
             while start >= 0:
                 findings.append({
-                    "text": name, "start": start, "end": start + len(name),
+                    "text": phone, "start": start, "end": start + len(phone),
                     "confidence": .96 if len(sent) == 2 else .5,
                 })
-                start = window.find(name, start + len(name))
-            return response({"ru_pii_person": findings, "ru_pii": findings})
+                start = window.find(phone, start + len(phone))
+            return response({"ru_pii_phone": findings, "ru_pii": findings})
 
         self.urlopen.side_effect = detect
-        results = self.recognizer.analyze(text, ["PERSON"])
+        results = self.recognizer.analyze(text, ["RU_PHONE_NUMBER"])
         self.assertEqual(sent, [text[:512], text[384:896], text[768:]])
         self.assertEqual([r.start for r in results], positions)
         self.assertEqual([r.score for r in results], [.96, .96, .5])
         for result in results:
-            self.assertEqual(result.entity_type, "PERSON")
-            self.assertEqual(text[result.start:result.end], name)
+            self.assertEqual(result.entity_type, "RU_PHONE_NUMBER")
+            self.assertEqual(text[result.start:result.end], phone)
 
     def test_rules_still_analyze_the_complete_text(self):
         os.environ.update(NER_CHUNK_SIZE="16", NER_CHUNK_OVERLAP="4")

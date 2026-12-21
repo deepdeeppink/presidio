@@ -27,37 +27,38 @@ class RejectionTest(unittest.TestCase):
             self.app = create_app()
         self.client = TestClient(self.app)
         self.app.state.proxy.forward = AsyncMock()
+        self.body = {"messages": [{"content": "Я: Иван Лев"}]}
 
+    def test_protocols(self):
         async def analyze(url, layer, segment):
             findings = tuple(
-                Finding("PERSON", "PERSONAL_DATA", score, "test", segment.text[a:b], a, b)
-                for a, b, score in [(0, 2, .5), (8, 11, .99), (3, 7, .92)]
+                Finding("EMAIL_ADDRESS", "PERSONAL_DATA", score, "test", segment.text[a:b], a, b)
+                for a, b, score in [(0, 6, .5), (14, 20, .99), (7, 13, .92)]
             )
             return SegmentAnalysis(layer, segment, findings)
 
         self.app.state.cascade.client.analyze = analyze
-        self.body = {"messages": [{"content": "Я: Иван Лев"}]}
-
-    def test_protocols(self):
+        body = {"messages": [{"content": "a@a.ru b@b.ru c@c.ru"}]}
         for path in ("/v1/chat/completions", "/v1/messages"):
             with self.subTest(path=path):
-                response = self.client.post(path, json=self.body)
+                response = self.client.post(path, json=body)
                 self.assertEqual(response.status_code, 400)
                 error = response.json()["error"]
-                self.assertIn('PERSON (NER), символы 4–7: "Иван"', error["message"])
+                self.assertIn('EMAIL_ADDRESS (NER), вероятность 92,00%, символы 8–13: "b@b.ru"', error["message"])
                 self.assertNotIn("/messages/", error["message"])
-                self.assertNotIn("Лев", error["message"])
+                self.assertNotIn("c@c.ru", error["message"])
                 self.assertEqual(error["findings_total"], 2)
                 self.assertTrue(error["findings_truncated"])
                 finding, = error["findings"]
                 self.assertEqual(finding["stage"], "NER")
+                self.assertEqual(finding["score"], .92)
                 self.assertEqual(finding["path"], "/messages/0/content")
-                self.assertEqual((finding["start"], finding["end"], finding["value"]), (3, 7, "Иван"))
+                self.assertEqual((finding["start"], finding["end"], finding["value"]), (7, 13, "b@b.ru"))
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_llm_rejection_shows_only_final_stage(self):
         async def analyze(url, layer, segment):
-            score = .5 if layer == "presidio_rules" else .99
+            score = .5 if layer == "presidio_rules" else .998869
             finding = Finding("PERSON", "PERSONAL_DATA", score, "test", "Иван Лев", 3, 11)
             return SegmentAnalysis(layer, segment, (finding,))
 
@@ -65,10 +66,11 @@ class RejectionTest(unittest.TestCase):
         response = self.client.post("/v1/messages", json=self.body)
         self.assertEqual(response.status_code, 400)
         error = response.json()["error"]
-        self.assertIn('PERSON (LLM), символы 4–11: "Иван Лев"', error["message"])
+        self.assertIn('PERSON (LLM), вероятность 99,89%, символы 4–11: "Иван Лев"', error["message"])
         self.assertNotIn("/messages/", error["message"])
         self.assertNotIn("NER", error["message"])
         self.assertEqual(error["findings"][0]["stage"], "LLM")
+        self.assertEqual(error["findings"][0]["score"], .998869)
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_analyzer_failure(self):
