@@ -12,7 +12,7 @@ class TikaClient:
         try:
             async with httpx.AsyncClient(
                 timeout=self.settings.tika_timeout,
-                verify=self.settings.ssl_context(self.settings.tika_tls_verify),
+                verify=self.settings.ssl_context(self.settings.tika_url, self.settings.tika_tls_verify),
                 trust_env=False,
             ) as client:
                 response = await client.put(

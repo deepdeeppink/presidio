@@ -44,6 +44,7 @@ class SensitiveDataDetected(GuardrailsError):
     error_type = "sensitive_data_detected"
 
     def __init__(self, decision: Decision, level_up: float, limit: int):
+        stage = {"presidio_rules": "NER", "presidio_llm": "LLM"}[decision.final_layer]
         findings = []
         lines = ["В запросе обнаружена информация ограниченного доступа."]
         total = 0
@@ -55,10 +56,9 @@ class SensitiveDataDetected(GuardrailsError):
                 continue
             blocking.sort(key=lambda f: (f.start, f.end))
             for finding in blocking[:limit - len(findings)]:
-                findings.append(dict(finding.as_dict(), source=segment.source, path=segment.path))
-                location = segment.path or segment.source
+                findings.append(dict(finding.as_dict(), source=segment.source, path=segment.path, stage=stage))
                 value = json.dumps(finding.value, ensure_ascii=False)
-                lines.append(f"{location}, символы {finding.start + 1}–{finding.end}: {value}")
+                lines.append(f"{finding.entity_type} ({stage}), символы {finding.start + 1}–{finding.end}: {value}")
         if total > limit:
             lines.append(f"Ещё вхождений: {total - limit}.")
         self.details = {

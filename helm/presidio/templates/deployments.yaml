@@ -1,3 +1,16 @@
+{{- $size := .Values.presidioRules.nerChunkSize | toString -}}
+{{- $overlap := .Values.presidioRules.nerChunkOverlap | toString -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $size)) (not (regexMatch "^[1-9][0-9]*$" $overlap)) (ge (int $overlap) (int $size)) -}}
+  {{- fail "presidioRules requires positive integers with nerChunkOverlap < nerChunkSize" -}}
+{{- end -}}
+{{- $threads := .Values.presidioLlm.threads | toString -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $threads)) (lt (int $threads) 2) -}}
+  {{- fail "presidioLlm.threads must be an integer >= 2 so /health can run during /analyze" -}}
+{{- end -}}
+{{- $failures := .Values.presidioLlm.livenessFailureThreshold | toString -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" $failures) -}}
+  {{- fail "presidioLlm.livenessFailureThreshold must be a positive integer" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +64,10 @@ spec:
               value: {{ .Values.presidioRules.nerModel | quote }}
             - name: NER_TIMEOUT
               value: {{ .Values.presidioRules.nerTimeout | quote }}
+            - name: NER_CHUNK_SIZE
+              value: {{ $size | quote }}
+            - name: NER_CHUNK_OVERLAP
+              value: {{ $overlap | quote }}
             - name: SSL_CERT_FILE
               value: {{ .Values.ca.bundlePath | quote }}
             - name: REQUESTS_CA_BUNDLE
@@ -142,6 +159,8 @@ spec:
               value: "3000"
             - name: WORKERS
               value: "1"
+            - name: GUNICORN_CMD_ARGS
+              value: "--worker-class=gthread --threads={{ $threads }}"
             - name: ANALYZER_CONF_FILE
               value: /etc/presidio/analyzer.yaml
             - name: NLP_CONF_FILE
@@ -163,16 +182,23 @@ spec:
             httpGet:
               path: /health
               port: http
+            timeoutSeconds: 3
             periodSeconds: 5
             failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /health
               port: http
+            timeoutSeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /health
               port: http
+            timeoutSeconds: 5
+            periodSeconds: 10
+            failureThreshold: {{ $failures }}
           resources:
             {{- toYaml .Values.presidioLlm.resources | nindent 12 }}
           volumeMounts:

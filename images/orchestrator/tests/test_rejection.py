@@ -1,5 +1,6 @@
 import os
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -43,12 +44,31 @@ class RejectionTest(unittest.TestCase):
                 response = self.client.post(path, json=self.body)
                 self.assertEqual(response.status_code, 400)
                 error = response.json()["error"]
-                self.assertIn('/messages/0/content, символы 4–7: "Иван"', error["message"])
+                self.assertIn('PERSON (NER), символы 4–7: "Иван"', error["message"])
+                self.assertNotIn("/messages/", error["message"])
                 self.assertNotIn("Лев", error["message"])
                 self.assertEqual(error["findings_total"], 2)
                 self.assertTrue(error["findings_truncated"])
                 finding, = error["findings"]
+                self.assertEqual(finding["stage"], "NER")
+                self.assertEqual(finding["path"], "/messages/0/content")
                 self.assertEqual((finding["start"], finding["end"], finding["value"]), (3, 7, "Иван"))
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_llm_rejection_shows_only_final_stage(self):
+        async def analyze(url, layer, segment):
+            score = .5 if layer == "presidio_rules" else .99
+            finding = Finding("PERSON", "PERSONAL_DATA", score, "test", "Иван Лев", 3, 11)
+            return SegmentAnalysis(layer, segment, (finding,))
+
+        self.app.state.cascade.client.analyze = analyze
+        response = self.client.post("/v1/messages", json=self.body)
+        self.assertEqual(response.status_code, 400)
+        error = response.json()["error"]
+        self.assertIn('PERSON (LLM), символы 4–11: "Иван Лев"', error["message"])
+        self.assertNotIn("/messages/", error["message"])
+        self.assertNotIn("NER", error["message"])
+        self.assertEqual(error["findings"][0]["stage"], "LLM")
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_analyzer_failure(self):
@@ -56,6 +76,82 @@ class RejectionTest(unittest.TestCase):
         response = self.client.post("/v1/messages", json=self.body)
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("Иван", response.json()["error"]["message"])
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def _record_checks(self, rules, llm):
+        calls = {"presidio_rules": [], "presidio_llm": []}
+
+        async def analyze(url, layer, segment):
+            calls[layer].append(segment.text)
+            scores = rules if layer == "presidio_rules" else llm
+            score = scores.get(segment.text)
+            if isinstance(score, Exception):
+                raise score
+            findings = () if score is None else (
+                Finding("PERSON", "PERSONAL_DATA", score, "test", segment.text, 0, len(segment.text)),
+            )
+            return SegmentAnalysis(layer, segment, findings)
+
+        self.app.state.cascade.client.analyze = analyze
+        self.app.state.proxy.forward.return_value = Response(status_code=200)
+        return calls
+
+    def test_only_ambiguous_text_reaches_llm(self):
+        question = "Когда наступит Новый год?"
+        calls = self._record_checks({"Привет": .29, question: .30}, {question: .91})
+        body = {
+            "model": "openai/gpt-oss-20b",
+            "messages": [
+                {"role": "user", "content": "Привет"},
+                {"role": "assistant", "tool_calls": [{"function": {"arguments": '{"day":1}'}}]},
+                {"role": "tool", "content": "понедельник"},
+                {"role": "user", "content": question},
+            ],
+            "temperature": 0.5,
+        }
+        request = self.client.build_request("POST", "/v1/chat/completions", json=body)
+        original = request.read()
+        self.assertEqual(self.client.send(request).status_code, 200)
+        self.assertIn('{"day":1}', calls["presidio_rules"])
+        self.assertIn("понедельник", calls["presidio_rules"])
+        self.assertEqual(calls["presidio_llm"], [question])
+        self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
+
+    def test_later_block_prevents_any_llm_calls(self):
+        calls = self._record_checks({"Иван": .50, "Пётр": .92}, {})
+        response = self.client.post("/v1/responses", json={"input": ["Иван", "Пётр"]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["findings"][0]["path"], "/input/1")
+        self.assertEqual(calls["presidio_llm"], [])
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_duplicates_keep_paths_and_are_checked_again_on_next_request(self):
+        calls = self._record_checks({"Иван": .91, "Пётр": .4}, {"Иван": .92, "Пётр": .2})
+        body = {"input": ["Привет", "Иван", "Пётр", "Иван"]}
+        for _ in range(2):
+            response = self.client.post("/v1/responses", json=body)
+            self.assertEqual(response.status_code, 400)
+            error = response.json()["error"]
+            self.assertEqual(error["findings_total"], 2)
+            self.assertEqual(error["findings"][0]["path"], "/input/1")
+            self.assertEqual(error["findings"][0]["stage"], "LLM")
+        self.assertEqual(calls["presidio_rules"], ["Привет", "Иван", "Пётр"] * 2)
+        self.assertEqual(calls["presidio_llm"], ["Иван", "Пётр"] * 2)
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_no_findings_do_not_trigger_llm_at_zero_threshold(self):
+        cascade = self.app.state.cascade
+        cascade.settings = replace(cascade.settings, level_down=0)
+        calls = self._record_checks({}, {})
+        response = self.client.post("/v1/messages", json=self.body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls["presidio_llm"], [])
+
+    def test_required_llm_failure_stops_forwarding(self):
+        calls = self._record_checks({"Иван": .30}, {"Иван": AnalyzerUnavailable("offline")})
+        response = self.client.post("/v1/responses", json={"input": ["Привет", "Иван"]})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(calls["presidio_llm"], ["Иван"])
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_file_analyzed_and_forwarded_unchanged(self):

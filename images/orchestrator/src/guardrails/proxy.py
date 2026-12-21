@@ -38,7 +38,7 @@ class LLMProxy:
         try:
             client = httpx.AsyncClient(
                 timeout=httpx.Timeout(None, connect=self.settings.target_connect_timeout),
-                verify=self.settings.ssl_context(self.settings.target_tls_verify),
+                verify=self.settings.ssl_context(url, self.settings.target_tls_verify),
                 trust_env=False,
             )
             upstream_request = client.build_request(request.method, url, headers=headers, content=raw_body)

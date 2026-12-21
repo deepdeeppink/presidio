@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from time import perf_counter
 
@@ -47,7 +48,7 @@ class PresidioClient:
         try:
             async with httpx.AsyncClient(
                 timeout=self.settings.presidio_timeout,
-                verify=self.settings.ssl_context(self.settings.presidio_tls_verify),
+                verify=self.settings.ssl_context(base_url, self.settings.presidio_tls_verify),
                 trust_env=False,
             ) as client:
                 response = await client.post(
@@ -106,17 +107,37 @@ class Cascade:
         self.settings = settings
         self.client = client
 
+    async def _analyze_layer(
+        self, url: str, layer: str, segments: Iterable[Segment]
+    ) -> tuple[SegmentAnalysis, ...]:
+        # /analyze receives only the text and layer-wide settings. Keep each occurrence's source and path.
+        findings_by_text: dict[str, tuple[Finding, ...]] = {}
+        analyses = []
+        for segment in segments:
+            cached = findings_by_text.get(segment.text)
+            if cached is None:
+                result = await self.client.analyze(url, layer, segment)
+                findings_by_text[segment.text] = result.findings
+            else:
+                result = SegmentAnalysis(layer, segment, cached)
+            analyses.append(result)
+        return tuple(analyses)
+
     async def analyze(self, segments: tuple[Segment, ...]) -> Decision:
-        segments = tuple(segment for segment in segments if segment.text.strip())
-        rules = tuple(
-            [await self.client.analyze(self.settings.presidio_rules_url, "presidio_rules", segment) for segment in segments]
+        rules = await self._analyze_layer(
+            self.settings.presidio_rules_url, "presidio_rules", (s for s in segments if s.text.strip())
         )
         if any(analysis.score >= self.settings.level_up for analysis in rules):
             return Decision(False, "presidio_rules", rules)
-        if all(analysis.score < self.settings.level_down for analysis in rules):
+
+        candidates = [
+            analysis.segment
+            for analysis in rules
+            if analysis.findings and analysis.score >= self.settings.level_down
+        ]
+        if not candidates:
             return Decision(True, "presidio_rules", rules)
-        llm = tuple(
-            [await self.client.analyze(self.settings.presidio_llm_url, "presidio_llm", segment) for segment in segments]
-        )
+
+        llm = await self._analyze_layer(self.settings.presidio_llm_url, "presidio_llm", candidates)
         allowed = all(analysis.score < self.settings.level_up for analysis in llm)
         return Decision(allowed, "presidio_llm", llm)

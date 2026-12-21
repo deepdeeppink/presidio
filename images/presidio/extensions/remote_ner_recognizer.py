@@ -3,6 +3,7 @@ import json
 import math
 import os
 from pathlib import Path
+from time import monotonic
 from typing import List, Optional
 import urllib.error
 import urllib.request
@@ -21,7 +22,7 @@ class RemoteNerRecognizer(EntityRecognizer):
         **kwargs,
     ):
         entities_path = Path(os.environ.get("ENTITIES_PATH", "/etc/presidio/entities.yaml"))
-        document = yaml.safe_load(entities_path.read_text())
+        document = yaml.safe_load(entities_path.read_text(encoding="utf-8"))
         self.entity_definitions = document["entities"]
         self.ignored_labels = {
             label.casefold() for label in document.get("ner_ignored_labels", [])
@@ -39,6 +40,8 @@ class RemoteNerRecognizer(EntityRecognizer):
         self.ner_url = os.environ.get("NER_URL")
         self.ner_model = os.environ.get("NER_MODEL")
         self.ner_timeout = float(os.environ.get("NER_TIMEOUT", "120"))
+        self.chunk_size = int(os.environ.get("NER_CHUNK_SIZE", "512"))
+        self.chunk_overlap = int(os.environ.get("NER_CHUNK_OVERLAP", "128"))
         super().__init__(
             supported_entities=supported_entities or [item["entity_type"] for item in self.entity_definitions],
             supported_language=supported_language,
@@ -52,6 +55,8 @@ class RemoteNerRecognizer(EntityRecognizer):
             raise ValueError("Для NER_MODE=http требуются NER_URL и NER_MODEL")
         if not math.isfinite(self.ner_timeout) or self.ner_timeout <= 0:
             raise ValueError("NER_TIMEOUT должен быть положительным числом")
+        if not 0 < self.chunk_overlap < self.chunk_size:
+            raise ValueError("Требуется 0 < NER_CHUNK_OVERLAP < NER_CHUNK_SIZE")
 
     def analyze(
         self,
@@ -62,7 +67,33 @@ class RemoteNerRecognizer(EntityRecognizer):
         if self.ner_mode == "stub":
             raise RuntimeError("Remote NER recognizer находится в режиме stub")
 
-        document = self._request(text)
+        # A word-boundary chunker can exceed the limit on long URLs or unbroken text.
+        remaining = self.ner_timeout
+        deadline = monotonic() + remaining
+        results = []
+        for offset in range(0, len(text), self.chunk_size - self.chunk_overlap):
+            chunk = text[offset:offset + self.chunk_size]
+            try:
+                document = self._request(chunk, remaining)
+                results.extend(self._parse_results(document, chunk, entities, offset))
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Истёк NER_TIMEOUT")
+            except (RuntimeError, ValueError) as exc:
+                raise RuntimeError(
+                    f"{exc} (offset={offset}, chunk_chars={len(chunk)}, text_chars={len(text)})"
+                ) from exc
+            if offset + len(chunk) == len(text):
+                break
+
+        # Presidio keeps the highest score for a repeated span in the overlap.
+        if len(text) > self.chunk_size:
+            results = self.remove_duplicates(results)
+        return sorted(results, key=lambda result: (result.start, result.end, result.entity_type))
+
+    def _parse_results(
+        self, document: dict, text: str, entities: List[str], offset: int
+    ) -> List[RecognizerResult]:
         results = []
         for item in document["results"]:
             for label, findings in item["entities"].items():
@@ -71,7 +102,7 @@ class RemoteNerRecognizer(EntityRecognizer):
                 normalized_label = label.casefold()
                 entity_type = self.label_mappings.get(normalized_label)
                 if entity_type is None and normalized_label not in self.ignored_labels:
-                    raise ValueError(f"Неизвестная NER label: {label}")
+                    raise ValueError("Неизвестная NER label")
 
                 for finding in findings:
                     start, end, score = self._validate_finding(finding, text)
@@ -80,16 +111,15 @@ class RemoteNerRecognizer(EntityRecognizer):
                     results.append(
                         RecognizerResult(
                             entity_type=entity_type,
-                            start=start,
-                            end=end,
+                            start=offset + start,
+                            end=offset + end,
                             score=score,
                         )
                     )
 
-        results.sort(key=lambda result: (result.start, result.end, result.entity_type))
         return results
 
-    def _request(self, text: str) -> dict:
+    def _request(self, text: str, timeout: float) -> dict:
         body = json.dumps({"model": self.ner_model, "text": text}).encode()
         request = urllib.request.Request(
             f"{self.ner_url.rstrip('/')}/v1/pii",
@@ -98,12 +128,16 @@ class RemoteNerRecognizer(EntityRecognizer):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.ner_timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 if response.status != 200:
-                    raise RuntimeError(f"NER вернул HTTP {response.status}")
+                    raise RuntimeError(f"NER /v1/pii вернул HTTP {response.status}")
                 payload = response.read()
-        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-            raise RuntimeError("Ошибка вызова NER /v1/pii") from exc
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise RuntimeError(f"NER /v1/pii вернул HTTP {exc.code}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            raise RuntimeError(f"Ошибка вызова NER /v1/pii ({type(reason).__name__})") from exc
 
         try:
             document = json.loads(payload)

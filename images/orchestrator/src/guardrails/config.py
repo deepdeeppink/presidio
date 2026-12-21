@@ -130,10 +130,12 @@ class Settings:
         if any(urlparse(url).scheme == "https" for url in urls) and not Path(self.ca_bundle_path).is_file():
             raise ConfigurationError(f"CA bundle не найден: {self.ca_bundle_path}")
 
-    def ssl_context(self, enabled: bool = True) -> ssl.SSLContext | bool:
+    def ssl_context(self, url: str, enabled: bool = True) -> ssl.SSLContext | bool:
+        if urlparse(url).scheme == "http":
+            # HTTPX uses its default trust store with trust_env=False.
+            return True
         if not enabled:
             return False
         context = ssl.create_default_context()
-        if Path(self.ca_bundle_path).is_file():
-            context.load_verify_locations(self.ca_bundle_path)
+        context.load_verify_locations(self.ca_bundle_path)
         return context
