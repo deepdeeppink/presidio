@@ -47,6 +47,18 @@ class UpstreamTimeout(GuardrailsError):
         super().__init__("Истекло время ожидания ответа внешней LLM")
 
 
+class PolicyViolation(GuardrailsError):
+    status_code = 400
+    error_type = "sensitive_data_detected"
+
+    def __init__(self, codes: tuple[str, ...], reasons: dict[str, str]):
+        self.details = {"codes": list(codes)}
+        lines = ["Запрос не отправлен."]
+        lines.extend(f"{code} — {reasons[code]}" for code in codes)
+        lines.append("Повторите запрос после исправления.")
+        super().__init__("\n".join(lines))
+
+
 class SensitiveDataDetected(GuardrailsError):
     status_code = 400
     error_type = "sensitive_data_detected"

@@ -1,5 +1,6 @@
 {{- if gt (int .Values.replicaCount) 1 }}
 {{- range $component := list "presidio-rules" "presidio-llm" }}
+{{- if and (eq $component "presidio-llm") (ne $.Values.analysisMode "langextract") }}{{ continue }}{{ end }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

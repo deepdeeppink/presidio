@@ -13,6 +13,7 @@ spec:
     - name: http
       port: {{ .Values.service.presidioPort }}
       targetPort: http
+{{- if eq .Values.analysisMode "langextract" }}
 ---
 apiVersion: v1
 kind: Service
@@ -29,3 +30,4 @@ spec:
     - name: http
       port: {{ .Values.service.presidioPort }}
       targetPort: http
+{{- end }}

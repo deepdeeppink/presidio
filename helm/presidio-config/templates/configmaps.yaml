@@ -1,4 +1,31 @@
-{{- $entities := fromYaml (.Files.Get "config/entities.yaml") -}}
+{{- if not (has .Values.analysisMode (list "combo" "langextract")) -}}
+  {{- fail "analysisMode must be combo or langextract" -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guardrails-entities
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+data:
+  entities.yaml: |
+    {{- .Files.Get "config/entities.yaml" | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: presidio-rules-config
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
+data:
+  analyzer.yaml: |
+    {{- .Files.Get "config/analyzer.yaml" | nindent 4 }}
+  nlp.yaml: |
+    {{- .Files.Get "config/nlp.yaml" | nindent 4 }}
+  rules-registry.yaml: |
+    {{- .Files.Get "config/rules-registry.yaml" | nindent 4 }}
+{{- if eq .Values.analysisMode "langextract" }}
+{{ $entities := fromYaml (.Files.Get "config/entities.yaml") -}}
 {{- $entityNames := list -}}
 {{- $entityMappings := dict -}}
 {{- $examples := list -}}
@@ -41,29 +68,6 @@
   "min_score" 0.0
 -}}
 {{- $langextractConfig := dict "lm_recognizer" $lmRecognizer "langextract" $langextract -}}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: guardrails-entities
-  labels:
-    {{- include "ai-guardrails.labels" . | nindent 4 }}
-data:
-  entities.yaml: |
-    {{- .Files.Get "config/entities.yaml" | nindent 4 }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: presidio-rules-config
-  labels:
-    {{- include "ai-guardrails.labels" . | nindent 4 }}
-data:
-  analyzer.yaml: |
-    {{- .Files.Get "config/analyzer.yaml" | nindent 4 }}
-  nlp.yaml: |
-    {{- .Files.Get "config/nlp.yaml" | nindent 4 }}
-  rules-registry.yaml: |
-    {{- .Files.Get "config/rules-registry.yaml" | nindent 4 }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -84,3 +88,4 @@ data:
     {{- dict "examples" $examples | toYaml | nindent 4 }}
   langextract.yaml: |
     {{- $langextractConfig | toYaml | nindent 4 }}
+{{- end }}

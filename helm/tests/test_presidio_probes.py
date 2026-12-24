@@ -9,7 +9,7 @@ CHART = Path(__file__).resolve().parents[1] / "presidio"
 
 
 def render(*overrides):
-    command = ["helm", "template", "test", str(CHART)]
+    command = ["helm", "template", "test", str(CHART), "--set", "analysisMode=langextract"]
     for override in overrides:
         command.extend(["--set", override])
     return subprocess.run(command, capture_output=True, encoding="utf-8")

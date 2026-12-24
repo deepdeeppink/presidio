@@ -1,6 +1,7 @@
 nameOverride: ""
 replicaCount: 1
-configRevision: "3"
+configRevision: "4"
+analysisMode: combo
 image:
   repository: docker.io/deepdeeppink/presidio-analyzer-ext
   tag: "0.2.1"

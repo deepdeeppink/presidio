@@ -48,3 +48,4 @@ class Decision:
     allowed: bool
     final_layer: str
     analyses: tuple[SegmentAnalysis, ...]
+    codes: tuple[str, ...] = ()

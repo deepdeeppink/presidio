@@ -1,4 +1,5 @@
 {{- range $component := list "presidio-rules" "presidio-llm" }}
+{{- if and (eq $component "presidio-llm") (ne $.Values.analysisMode "langextract") }}{{ continue }}{{ end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

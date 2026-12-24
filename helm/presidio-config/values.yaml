@@ -1,3 +1,4 @@
+analysisMode: combo
 presidioLlm:
   baseUrl: http://bifrost.default.svc.cluster.local:8080
   model: trusted-pii-analyzer

@@ -72,6 +72,7 @@ class ProxyTest(unittest.TestCase):
     def client(self, deadline="10s", concurrency=2):
         env = dict.fromkeys(("PRESIDIO_RULES_URL", "PRESIDIO_LLM_URL", "TIKA_URL"), "http://localhost")
         env.update(
+            ANALYSIS_MODE="langextract",
             TARGET_LLM_URL=f"http://127.0.0.1:{self.server.server_port}/v1",
             TARGET_LLM_KEY="private-key", FILE_SIZE_LIMIT="1000",
             TARGET_LLM_READ_TIMEOUT="250ms", RESPONSE_START_TIMEOUT=deadline,
@@ -218,12 +219,12 @@ class ProxyTest(unittest.TestCase):
         with self.assertLogs("guardrails.presidio") as captured:
             response = client.post(self.path, json={"input": ["first", "second", "first"], "private-key": "x"},
                                    headers=self.headers)
-        self.assertCountEqual(calls, ["first", "second", "private-key: x"])
+        self.assertCountEqual(calls, ["first", "second"])
         self.assertEqual(response.status_code, 400)
         error = response.json()["error"]
-        self.assertEqual(error["findings_total"], 4)
+        self.assertEqual(error["findings_total"], 3)
         self.assertEqual([f["path"] for f in error["findings"]], ["/input/0", "/input/1", "/input/2"])
-        self.assertIn("segments=4 unique=3 workers=2 fields=input=3,other=1", captured.output[0])
+        self.assertIn("segments=3 unique=2 workers=2 fields=input=3", captured.output[0])
         self.assertNotIn("private-key", "\n".join(captured.output))
         self.assertEqual(self.server.requests, [])
 

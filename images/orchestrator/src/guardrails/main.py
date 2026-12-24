@@ -9,7 +9,7 @@ def main() -> None:
     host, separator, port = settings.server_address.rpartition(":")
     if not separator:
         host, port = settings.server_address, "8080"
-    uvicorn.run(app, host=host, port=int(port))
+    uvicorn.run(app, host=host, port=int(port), access_log=False)
 
 
 if __name__ == "__main__":

@@ -17,11 +17,22 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: presidio-rules
+        {{- if eq .Values.analysisMode "langextract" }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: presidio-llm
+        {{- end }}
       ports:
         - port: {{ .Values.service.presidioPort }}
+    {{- if eq .Values.analysisMode "combo" }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "bifrost.namespace is required" .Values.bifrost.namespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.bifrost.port }}
+    {{- end }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

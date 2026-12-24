@@ -14,6 +14,7 @@ from starlette.requests import Request
 from .config import Settings
 from .errors import ContentAnalysisError, FileSizeLimitExceeded
 from .models import Segment
+from .net import strict_json
 from .tika import TikaClient
 
 
@@ -28,11 +29,15 @@ _ARCHIVE_TYPES = {
     "application/x-bzip2",
     "application/x-xz",
 }
-_RAW_TEXT_KEYS = {"content", "text", "input", "output", "arguments"}
+_RAW_TEXT_KEYS = {"content", "text", "input", "output"}
 _MEDIA_BLOCKS = {"image", "image_url", "input_image", "audio", "input_audio"}
 _DOCUMENT_BLOCKS = {"document", "file", "input_file"}
-_MESSAGE_PATH = re.compile(r"/(?:messages|input)/[0-9]+")
-# A data URI can also occur in Markdown, serialized tool arguments or file metadata.
+_FILE_FIELDS = ("files", "attachments", "file", "document", "documents", "input_file")
+_FILE_PAYLOAD_KEYS = {
+    "file", "file_data", "file_url", "source", "content", "text", "data", "url",
+    "image_url", "audio_url", "input_audio", "caption",
+}
+# A data URI can also occur in Markdown or serialized tool results.
 _MEDIA_HEADER = re.compile(
     r"data:(?:image|audio)/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,",
     re.IGNORECASE | re.ASCII,
@@ -45,6 +50,111 @@ def _pointer(path: str, key: Any) -> str:
     return f"{path}/{escaped}"
 
 
+def _items(value: Any, path: str) -> Iterator[tuple[Any, str]]:
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            yield item, _pointer(path, index)
+    elif value is not None:
+        yield value, path
+
+
+def _is_result(block: Any) -> bool:
+    return isinstance(block, dict) and str(block.get("type", "")).endswith(("tool_result", "_call_output"))
+
+
+def _is_user_turn(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    # Anthropic delivers tool results in a user envelope. A results-only turn
+    # must not displace the user's actual question.
+    return any(not _is_result(part) for part, _ in _items(message.get("content"), ""))
+
+
+def _message_parts(value: Any, path: str, *, is_input: bool) -> Iterator[tuple[Any, str, str]]:
+    """Select payloads in wire order, keeping the original JSON pointers."""
+    messages = value if isinstance(value, list) else [value]
+    last_user = next((msg for msg in reversed(messages) if _is_user_turn(msg)), None)
+    for message, pointer in _items(value, path):
+        if isinstance(message, str) and is_input:
+            yield message, pointer, "text"
+            continue
+        if not isinstance(message, dict):
+            raise ContentAnalysisError("Некорректный формат сообщения")
+        role = message.get("role")
+        if role in ("system", "developer"):
+            continue
+        if _is_result(message):
+            yield from _result_parts(message, pointer)
+            continue
+        if is_input and role is None and message.get("type") == "mcp_call":
+            yield message.get("output"), _pointer(pointer, "output"), "result"
+            continue
+        if role in ("tool", "function"):
+            yield message.get("content"), _pointer(pointer, "content"), "result"
+        elif role == "user":
+            for part, location in _items(message.get("content"), _pointer(pointer, "content")):
+                yield from _content_part(part, location, include_text=message is last_user)
+        elif role == "assistant":
+            # Server-side tools may return result blocks alongside assistant text.
+            for part, location in _items(message.get("content"), _pointer(pointer, "content")):
+                if _is_result(part):
+                    yield from _result_parts(part, location)
+            continue
+        elif is_input and role is None:
+            # Responses API accepts standalone input_text and input_file blocks.
+            yield from _content_part(message, pointer, include_text=True)
+            continue
+        else:
+            continue
+        for key in _FILE_FIELDS:
+            if key in message:
+                yield message[key], _pointer(pointer, key), "attachment"
+
+
+def _result_parts(block: dict, path: str) -> Iterator[tuple[Any, str, str]]:
+    key = "output" if block["type"].endswith("_call_output") else "content"
+    yield block.get(key), _pointer(path, key), "result"
+
+
+def _content_part(part: Any, path: str, *, include_text: bool) -> Iterator[tuple[Any, str, str]]:
+    if isinstance(part, str):
+        if include_text:
+            yield part, path, "text"
+        return
+    if not isinstance(part, dict):
+        raise ContentAnalysisError("Некорректный блок содержимого сообщения")
+    kind = str(part.get("type") or "")
+    if _is_result(part):
+        yield from _result_parts(part, path)
+    elif kind in _DOCUMENT_BLOCKS or kind in _MEDIA_BLOCKS or "file_data" in part:
+        yield part, path, "attachment"
+    elif include_text and kind in ("", "text", "input_text"):
+        if "text" in part:
+            yield part["text"], _pointer(path, "text"), "text"
+        elif "data" in part and "content_type" in part:
+            yield part, path, "attachment"
+
+
+def _payloads(document: Any, path: str) -> Iterator[tuple[Any, str, str]]:
+    if not isinstance(document, dict):
+        raise ContentAnalysisError("Ожидался JSON-объект запроса")
+    # Use the conversation when present. Input and prompt are alternatives for
+    # APIs without a messages array, not additional user messages.
+    conversation = next((name for name in ("messages", "input", "prompt") if name in document), None)
+    for key, value in document.items():
+        pointer = _pointer(path, key)
+        if key in _FILE_FIELDS:
+            yield value, pointer, "attachment"
+        elif key != conversation:
+            continue
+        elif key == "prompt":
+            for prompt, location in _items(value, pointer):
+                if isinstance(prompt, str):
+                    yield prompt, location, "text"
+        else:
+            yield from _message_parts(value, pointer, is_input=key == "input")
+
+
 class ContentExtractor:
     def __init__(self, settings: Settings, tika: TikaClient):
         self.settings = settings
@@ -53,19 +163,21 @@ class ContentExtractor:
     async def extract(self, request: Request, raw_body: bytes) -> tuple[Segment, ...]:
         segments: list[Segment] = []
         file_numbers = count(1)
-        if request.url.query:
-            segments.append(Segment(request.url.query, "query", ""))
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if not raw_body:
             return tuple(segments)
         if content_type == "application/json" or content_type.endswith("+json"):
             try:
-                document = json.loads(raw_body)
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                document = strict_json(raw_body)
+            except (ValueError, RecursionError) as exc:
                 raise ContentAnalysisError("Некорректный JSON-запрос") from exc
-            await self._walk_json(document, segments, file_numbers, "")
+            await self._read_json(document, segments, file_numbers)
         elif content_type == "multipart/form-data":
-            await self._read_multipart(request, segments, file_numbers)
+            try:
+                await self._read_multipart(request, segments, file_numbers)
+            finally:
+                # The proxy uses raw_body. Release spooled uploads before waiting on either model.
+                await request.close()
         elif content_type.startswith("text/"):
             segments.append(Segment(self._decode_text(raw_body), "request", ""))
         else:
@@ -87,32 +199,31 @@ class ContentExtractor:
         elif start < len(segment.text):
             yield Segment(segment.text[start:], segment.source, segment.path, start)
 
-    async def _walk_json(
-        self,
-        value: Any,
-        segments: list[Segment],
-        file_numbers: Iterator[int],
-        path: str,
-        key_name: str | None = None,
-        request_root: str = "",
+    async def _read_json(
+        self, document: Any, segments: list[Segment], file_numbers: Iterator[int], path: str = "",
+    ) -> None:
+        for value, pointer, kind in _payloads(document, path):
+            await self._read_payload(value, segments, file_numbers, pointer, kind)
+
+    async def _read_payload(
+        self, value: Any, segments: list[Segment], file_numbers: Iterator[int], path: str,
+        kind: str, key_name: str | None = None,
     ) -> None:
         if value is None or isinstance(value, bool):
             return
-        if isinstance(value, (int, float)):
-            text = f"{key_name}: {value}" if key_name else str(value)
-            segments.append(Segment(text, "request", path))
-            return
-        if isinstance(value, str):
-            if key_name and key_name not in _RAW_TEXT_KEYS and not _MEDIA_HEADER.match(value):
-                value = f"{key_name}: {value}"
-            segments.append(Segment(value, "request", path))
+        if isinstance(value, (str, int, float)):
+            text = str(value)
+            if key_name and key_name not in _RAW_TEXT_KEYS and not _MEDIA_HEADER.match(text):
+                text = f"{key_name}: {text}"
+            source = {"result": "tool_result", "attachment": "attachment"}.get(kind, "request")
+            segments.append(Segment(text, source, path))
             return
         if isinstance(value, list):
-            for index, item in enumerate(value):
-                await self._walk_json(item, segments, file_numbers, _pointer(path, index), request_root=request_root)
+            for item, location in _items(value, path):
+                await self._read_payload(item, segments, file_numbers, location, kind)
             return
-        if not isinstance(value, dict):
-            raise ContentAnalysisError("Неподдерживаемое значение в JSON-запросе")
+        if not isinstance(value, dict) or kind == "text":
+            raise ContentAnalysisError("Неподдерживаемое содержимое сообщения")
         block_type = str(value.get("type", "")).lower()
         media_type = str(
             value.get("media_type") or value.get("content_type") or value.get("mime_type") or ""
@@ -121,35 +232,32 @@ class ContentExtractor:
             block_type in _MEDIA_BLOCKS or key_name == "input_audio"
             or media_type.startswith(("image/", "audio/"))
         )
-        message = block_type in {"", "message"} and _MESSAGE_PATH.fullmatch(path, len(request_root))
+        attachment = kind == "attachment" or block_type in _DOCUMENT_BLOCKS or is_media
         for key, item in value.items():
             if item is None:
                 continue
-            # Only skip routing metadata. Tool schemas, arguments and results can
-            # contain user data under the very same keys.
-            if isinstance(item, str):
-                if key == "model" and path == request_root:
-                    continue
-                if key == "role" and message:
-                    continue
-            item_path = _pointer(path, key)
-            if (
-                is_media and key in {"data", "file_data"} and isinstance(item, str)
-                and not re.match(r"https?://", item, re.IGNORECASE)
-            ):
-                self._decode_base64(item)
+            if attachment and key not in _FILE_PAYLOAD_KEYS:
                 continue
-            if not is_media and key == "file_data" and (key_name == "file" or block_type in _DOCUMENT_BLOCKS):
+            if block_type in {"text", "input_text", "output_text"} and "text" in value and key != "text":
+                continue
+            item_path = _pointer(path, key)
+            if is_media and key in {"data", "file_data"} and isinstance(item, str):
+                if not re.match(r"https?://", item, re.IGNORECASE):
+                    self._decode_base64(item)
+                    continue
+            if attachment and not is_media and (key == "file_data" or (key == "data" and block_type == "base64")):
                 await self._embedded_file(item, value, media_type, segments, file_numbers)
                 continue
-            if key == "source" and isinstance(item, dict) and item.get("type") == "base64":
-                if is_media:
+            if key == "source" and isinstance(item, dict) and item.get("type") == "base64" and attachment:
+                source_type = str(item.get("media_type") or media_type).lower()
+                if is_media or source_type.startswith(("image/", "audio/")):
                     self._decode_base64(item.get("data"))
-                elif block_type in _DOCUMENT_BLOCKS:
-                    await self._embedded_file(item.get("data"), value, item.get("media_type"), segments, file_numbers)
-                if is_media or block_type in _DOCUMENT_BLOCKS:
-                    item = {k: v for k, v in item.items() if k != "data"}
-            await self._walk_json(item, segments, file_numbers, item_path, key, request_root)
+                else:
+                    await self._embedded_file(item.get("data"), value, source_type, segments, file_numbers)
+                continue
+            await self._read_payload(
+                item, segments, file_numbers, item_path, "attachment" if attachment else kind, key,
+            )
 
     async def _embedded_file(
         self, encoded: str, file: dict, media_type: str | None,
@@ -182,20 +290,28 @@ class ContentExtractor:
                 text = await self._document_text(name, content_type, data)
                 if text:
                     segments.append(Segment(text, "attachment", name))
-            else:
-                if key == "model":
-                    continue
+            elif key in ("request", "messages", "input", "prompt", *_FILE_FIELDS):
                 text = str(value)
-                if key in {"metadata", "request", "document"}:
+                if key in {"request", "messages"} or (key == "input" and text.lstrip().startswith(("[", "{"))):
                     try:
-                        await self._walk_json(
-                            json.loads(text), segments, file_numbers, f"/{key}",
-                            request_root="/request" if key == "request" else "",
-                        )
-                        continue
+                        parsed = strict_json(text)
+                    except json.JSONDecodeError as exc:
+                        if key == "input":
+                            segments.append(Segment(text, "request", "/input"))
+                            continue
+                        raise ContentAnalysisError("Некорректный JSON в multipart-запросе") from exc
+                    if key == "request":
+                        await self._read_json(parsed, segments, file_numbers, "/request")
+                    else:
+                        await self._read_json({key: parsed}, segments, file_numbers)
+                elif key in _FILE_FIELDS:
+                    try:
+                        attachment = strict_json(text)
                     except json.JSONDecodeError:
-                        pass
-                segments.append(Segment(f"{key}: {text}", "request", f"/{key}"))
+                        attachment = text
+                    await self._read_payload(attachment, segments, file_numbers, _pointer("", key), "attachment")
+                else:
+                    segments.append(Segment(text, "request", _pointer("", key)))
 
     async def _document_text(self, name: str, content_type: str, data: bytes) -> str | None:
         if len(data) > self.settings.file_size_limit:

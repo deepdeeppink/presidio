@@ -25,6 +25,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         ca.write_bytes(b"invalid CA")
         self.enterContext(patch.dict(os.environ, {"SSL_CERT_FILE": str(ca)}))
         self.settings = Settings.from_env({
+            "ANALYSIS_MODE": "langextract",
             "PRESIDIO_RULES_URL": "http://presidio-rules:3000",
             "PRESIDIO_LLM_URL": "http://presidio-llm:3000",
             "TIKA_URL": "http://tika:9998",

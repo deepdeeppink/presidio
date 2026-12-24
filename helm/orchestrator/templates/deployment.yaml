@@ -1,3 +1,6 @@
+{{- if not (has .Values.analysisMode (list "combo" "langextract")) -}}
+  {{- fail "analysisMode must be combo or langextract" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,10 +39,29 @@ spec:
               value: /etc/guardrails/entities.yaml
             - name: LEVEL_UP
               value: {{ .Values.orchestrator.levelUp | quote }}
+            - name: ANALYSIS_MODE
+              value: {{ .Values.analysisMode | quote }}
             - name: LEVEL_DOWN
               value: {{ .Values.orchestrator.levelDown | quote }}
+            {{- if eq .Values.analysisMode "langextract" }}
             - name: ERROR_FINDINGS_LIMIT
               value: {{ .Values.orchestrator.errorFindingsLimit | quote }}
+            - name: PRESIDIO_LLM_URL
+              value: "http://presidio-llm:{{ .Values.service.presidioPort }}"
+            {{- else }}
+            {{- if not (regexMatch "^https?://[^/@?# ]+/?$" .Values.bifrost.url) }}
+              {{- fail "bifrost.url must be an HTTP(S) root URL without /v1" }}
+            {{- end }}
+            - name: BIFROST_URL
+              value: {{ .Values.bifrost.url | quote }}
+            - name: BIFROST_VK
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: {{ required "bifrost.secretKey is required" .Values.bifrost.secretKey | quote }}
+            - name: TDECISION_TIMEOUT
+              value: {{ .Values.bifrost.timeout | quote }}
+            {{- end }}
             - name: FILE_SIZE_LIMIT
               {{- $limit := .Values.orchestrator.fileSizeLimit | float64 }}
               {{- if or (lt $limit 1.0) (ne $limit (float64 (int64 $limit))) }}
@@ -54,8 +76,6 @@ spec:
               value: {{ .Values.orchestrator.logLevel | quote }}
             - name: PRESIDIO_RULES_URL
               value: "http://presidio-rules:{{ .Values.service.presidioPort }}"
-            - name: PRESIDIO_LLM_URL
-              value: "http://presidio-llm:{{ .Values.service.presidioPort }}"
             - name: PRESIDIO_TIMEOUT
               value: {{ .Values.orchestrator.presidioTimeout | quote }}
             - name: PRESIDIO_RULES_CONCURRENCY

@@ -25,8 +25,8 @@ class TikaClient:
                 )
         except (httpx.HTTPError, OSError) as exc:
             raise AnalyzerUnavailable("Apache Tika недоступен") from exc
-        if response.status_code >= 400:
-            if "encrypt" in response.text.lower():
+        if response.status_code != 200:
+            if response.status_code >= 400 and "encrypt" in response.text.lower():
                 return None
             raise ContentAnalysisError("Apache Tika не смог извлечь текст документа")
         return response.text

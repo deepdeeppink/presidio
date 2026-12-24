@@ -37,6 +37,8 @@ class LLMProxy:
         if query:
             url += "?" + query.decode("latin-1")
         skipped = _SKIPPED_REQUEST | {self.settings.session_header.lower()}
+        if self.settings.analysis_mode == "combo":
+            skipped.update({"x-model-provider", "x-bf-vk"})
         headers = [(key, value) for key, value in request.headers.items() if key.lower() not in skipped]
         # We relay raw bytes. Do not advertise HTTPX's decoders on the caller's behalf.
         if "accept-encoding" not in request.headers:

@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 from collections import Counter
 from collections.abc import Iterable
@@ -14,6 +13,8 @@ from .config import Settings
 from .errors import AnalyzerUnavailable, ConfigurationError
 from .metrics import ANALYSIS_DURATION
 from .models import Decision, Finding, Segment, SegmentAnalysis
+from .net import strict_json
+from .tdecision import ComboPolicy, TDecisionClient
 
 
 _CATEGORIES = {"PERSONAL_DATA", "BANKING_SECRET", "TECHNICAL_DATA"}
@@ -37,7 +38,7 @@ def _network_cause(error: BaseException) -> BaseException:
 
 
 class EntityCatalog:
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, combo: bool = False):
         try:
             raw = Path(path).read_bytes()
             document = yaml.safe_load(raw)
@@ -54,6 +55,9 @@ class EntityCatalog:
                 raise ConfigurationError(f"Некорректный или повторяющийся entity_type: {entity_type}")
             self.categories[entity_type] = item["category"]
         self.names = tuple(self.categories)
+        if not self.names:
+            raise ConfigurationError("Пустой каталог сущностей")
+        self.policy = ComboPolicy(document) if combo else None
         self.allow_list = document.get("ip_allowlist", [])
         if not isinstance(self.allow_list, list) or not all(isinstance(item, str) for item in self.allow_list):
             raise ConfigurationError("ip_allowlist должен быть списком строк")
@@ -114,14 +118,14 @@ class PresidioClient:
             raise AnalyzerUnavailable(f"{layer} недоступен") from exc
         finally:
             ANALYSIS_DURATION.labels(layer=layer).observe(perf_counter() - started)
-        if response.status_code >= 400:
+        if response.status_code != 200:
             raise AnalyzerUnavailable(f"{layer} вернул HTTP {response.status_code}")
         try:
-            document = response.json()
+            document = strict_json(response.content)
             if not isinstance(document, list):
                 raise ValueError("Ответ должен быть списком")
             findings = tuple(self._finding(item, segment) for item in document)
-        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
             raise AnalyzerUnavailable(f"{layer} вернул невалидный результат") from exc
         return SegmentAnalysis(layer, segment, findings)
 
@@ -132,10 +136,10 @@ class PresidioClient:
         if entity_type not in self.catalog.categories:
             raise ValueError("Неизвестный entity_type")
         start, end = item["start"], item["end"]
-        if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start < end <= len(segment.text):
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(segment.text):
             raise ValueError("Некорректные offsets")
-        score = float(item["score"])
-        if not 0 <= score <= 1:
+        score = item["score"]
+        if type(score) not in (int, float) or not 0 <= score <= 1:
             raise ValueError("Некорректный score")
         metadata = item.get("recognition_metadata") or {}
         recognizer = metadata.get("recognizer_name") or entity_type
@@ -152,16 +156,15 @@ class PresidioClient:
 
 def _field_group(segment: Segment) -> str:
     # Never log arbitrary JSON keys, tool arguments or filenames.
-    if segment.source in {"query", "attachment"}:
+    if segment.source in {"tool_result", "attachment"}:
         return segment.source
     parts = segment.path.split("/", 4)
     if len(parts) < 2:
         return "other"
     key = parts[1]
-    if key == "messages" and len(parts) >= 4 and parts[3] in {"role", "content", "tool_calls", "name"}:
-        return f"messages.{parts[3]}"
-    if key in {"model", "messages", "tools", "functions", "metadata", "system", "instructions", "input",
-               "temperature", "top_p", "max_tokens", "max_completion_tokens", "response_format", "files"}:
+    if key == "messages" and len(parts) >= 4 and parts[3] == "content":
+        return "messages.content"
+    if key in {"input", "prompt"}:
         return key
     return "other"
 
@@ -170,7 +173,17 @@ class Cascade:
     def __init__(self, settings: Settings, client: PresidioClient):
         self.settings = settings
         self.client = client
+        self.combo = None
+        if settings.analysis_mode == "combo":
+            if client.catalog.policy is None:
+                raise ConfigurationError("Отсутствует политика combo")
+            self.combo = TDecisionClient(settings, client.catalog.policy)
         self._rules_slots = asyncio.Semaphore(settings.presidio_rules_concurrency)
+
+    async def aclose(self) -> None:
+        await self.client.aclose()
+        if self.combo is not None:
+            await self.combo.aclose()
 
     async def _analyze_layer(
         self, url: str, layer: str, segments: Iterable[Segment], request_id: str
@@ -226,6 +239,9 @@ class Cascade:
             self.settings.presidio_rules_url, "presidio_rules", (s for s in segments if s.text.strip()), request_id
         )
         if any(analysis.score >= self.settings.level_up for analysis in rules):
+            if self.combo is not None:
+                codes = self.combo.policy.mandatory_codes(rules, self.settings.level_up)
+                return Decision(False, "presidio_rules", (), codes)
             return Decision(False, "presidio_rules", rules)
 
         candidates = [
@@ -235,6 +251,9 @@ class Cascade:
         ]
         if not candidates:
             return Decision(True, "presidio_rules", rules)
+
+        if self.combo is not None:
+            return await self.combo.analyze(segments, rules, request_id=request_id)
 
         llm = await self._analyze_layer(self.settings.presidio_llm_url, "presidio_llm", candidates, request_id)
         allowed = all(analysis.score < self.settings.level_up for analysis in llm)

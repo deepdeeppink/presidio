@@ -25,6 +25,7 @@ class RejectionTest(unittest.TestCase):
             "http://localhost",
         )
         env.update(
+            ANALYSIS_MODE="langextract",
             FILE_SIZE_LIMIT="1000", ERROR_FINDINGS_LIMIT="1", TARGET_LLM_KEY="test",
             ENTITIES_PATH=str(Path(__file__).resolve().parents[3] / "helm/presidio-config/config/entities.yaml"),
         )
@@ -33,7 +34,7 @@ class RejectionTest(unittest.TestCase):
             self.app = create_app()
         self.client = TestClient(self.app)
         self.app.state.proxy.forward = AsyncMock()
-        self.body = {"messages": [{"content": "Я: Иван Лев"}]}
+        self.body = {"messages": [{"role": "user", "content": "Я: Иван Лев"}]}
 
     def test_protocols(self):
         async def analyze(url, layer, segment, *, request_id):
@@ -44,7 +45,7 @@ class RejectionTest(unittest.TestCase):
             return SegmentAnalysis(layer, segment, findings)
 
         self.app.state.cascade.client.analyze = analyze
-        body = {"messages": [{"content": "a@a.ru b@b.ru c@c.ru"}]}
+        body = {"messages": [{"role": "user", "content": "a@a.ru b@b.ru c@c.ru"}]}
         for path in ("/v1/chat/completions", "/v1/messages"):
             with self.subTest(path=path):
                 response = self.client.post(path, json=body)
@@ -143,13 +144,13 @@ class RejectionTest(unittest.TestCase):
     def test_lost_analyze_response_is_not_replayed(self):
         requests = self._start_analyzer(drop_response=True)
         with self.client:
-            response = self.client.post("/v1/chat/completions", json={"messages": [{"content": "ping again"}]})
+            response = self.client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "ping again"}]})
         self.assertEqual(response.status_code, 503)
         self.assertEqual([text for _, _, text in requests], ["ping again"])
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_dns_or_tcp_failure_keeps_request_closed_and_logs_safe_cause(self):
-        body = {"messages": [{"content": "ping again"}]}
+        body = {"messages": [{"role": "user", "content": "ping again"}]}
         with self.client:
             for error in (socket.gaierror(-3, "private"), ConnectionRefusedError(111, "private")):
                 with self.subTest(error=type(error).__name__), patch("anyio.connect_tcp", side_effect=error) as connect:
@@ -183,6 +184,131 @@ class RejectionTest(unittest.TestCase):
         self.app.state.proxy.forward.return_value = Response(status_code=200)
         return calls
 
+    def test_webui_only_last_user_and_tool_result_reach_rules(self):
+        calls = self._record_checks({"ignore": .99}, {})
+        body = {
+            "model": "ignore", "system": "ignore", "instructions": "ignore", "prompt": "ignore",
+            "messages": [
+                {"role": "system", "content": "ignore"},
+                {"role": "developer", "content": "ignore"},
+                {"role": "user", "content": "ignore"},
+                {"role": "assistant", "content": "ignore", "tool_calls": [
+                    {"id": "ignore", "function": {"name": "ignore", "arguments": '{"secret":"ignore"}'}}
+                ]},
+                {"role": "tool", "content": "result", "tool_call_id": "ignore"},
+                {"role": "user", "name": "ignore", "content": "what model are you?"},
+                {"role": "assistant", "content": "ignore"},
+            ],
+            "tools": [{"type": "function", "function": {"name": f"tool{i}", "description": "ignore",
+                                                        "parameters": {"type": "object"}}} for i in range(188)],
+            "metadata": {"secret": "ignore"}, "temperature": .7, "stream": True,
+            "response_format": {"type": "json_object"}, "tool_choice": "auto",
+        }
+        request = self.client.build_request("POST", "/v1/chat/completions?extra=ignore", json=body)
+        raw = request.read()
+        self.assertEqual(self.client.send(request).status_code, 200)
+        self.assertEqual(calls, {"presidio_rules": ["result", "what model are you?"], "presidio_llm": []})
+        self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
+        self.assertEqual(self.app.state.proxy.forward.await_args.args[0].url.query, "extra=ignore")
+
+    def test_anthropic_results_only_turn_does_not_replace_question(self):
+        calls = self._record_checks({"sensitive result": .99}, {})
+        body = {"system": [{"type": "text", "text": "ignore"}], "messages": [
+            {"role": "user", "content": "old"},
+            {"role": "user", "content": [{"type": "text", "text": "question"}]},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "ignore", "input": {"value": "ignore"}}]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "ignore", "content": "result 1"},
+                {"type": "tool_result", "tool_use_id": "ignore", "content": [
+                    {"type": "text", "text": "sensitive result"}]}]},
+        ]}
+        response = self.client.post("/v1/messages", json=body)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(calls["presidio_rules"], ["question", "result 1", "sensitive result"])
+        finding, = response.json()["error"]["findings"]
+        self.assertEqual(finding["path"], "/messages/3/content/1/content/0/text")
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_only_question_with_tool_definitions_needs_one_call(self):
+        calls = self._record_checks({}, {})
+        body = {"messages": [
+            {"role": "user", "content": "previous question"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "ping again"},
+        ], "tools": [{"name": f"tool{i}", "description": "ignore"} for i in range(376)]}
+        with self.assertLogs("guardrails.presidio") as logs:
+            response = self.client.post("/v1/chat/completions", json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls, {"presidio_rules": ["ping again"], "presidio_llm": []})
+        self.assertIn("fields=messages.content=1", logs.output[0])
+        self.assertIn("done calls=1", logs.output[-1])
+
+    def test_multipart_structured_input_does_not_scan_arguments(self):
+        calls = self._record_checks({}, {})
+        fields = {"input": (None, json.dumps([
+            {"role": "user", "content": "old"},
+            {"role": "user", "content": "new"},
+            {"type": "function_call", "arguments": "ignore"},
+            {"type": "function_call_output", "output": "result"},
+        ])), "file": ("sample.txt", b"sample", "text/plain")}
+        response = self.client.post("/v1/responses", files=fields)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls["presidio_rules"], ["new", "result", "sample"])
+
+    def test_mixed_user_turn_keeps_text_and_all_results_in_order(self):
+        calls = self._record_checks({}, {})
+        body = {"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "content": "old result"},
+                                          {"type": "text", "text": "old question"}]},
+            {"role": "user", "content": [{"type": "text", "text": "first part"},
+                                          {"type": "tool_result", "content": "new result"},
+                                          {"type": "text", "text": "second part"}]},
+        ]}
+        self.assertEqual(self.client.post("/v1/messages", json=body).status_code, 200)
+        self.assertEqual(calls["presidio_rules"], ["old result", "first part", "new result", "second part"])
+
+    def test_responses_skips_instructions_history_and_arguments(self):
+        calls = self._record_checks({}, {})
+        body = {"instructions": "ignore", "input": [
+            {"role": "user", "content": "old"},
+            {"role": "system", "content": "ignore"},
+            {"role": "assistant", "content": [{"type": "output_text", "text": "ignore"}]},
+            {"role": "user", "content": [{"type": "input_text", "text": "latest"}]},
+            {"type": "function_call", "name": "ignore", "arguments": "ignore"},
+            {"type": "function_call_output", "call_id": "ignore", "output": "result"},
+            {"type": "custom_tool_call", "input": "ignore"},
+            {"type": "custom_tool_call_output", "output": [{"type": "input_text", "text": "custom"}]},
+        ]}
+        self.assertEqual(self.client.post("/v1/responses", json=body).status_code, 200)
+        self.assertEqual(calls["presidio_rules"], ["latest", "result", "custom"])
+
+    def test_old_user_attachment_and_latest_question_are_checked(self):
+        calls = self._record_checks({"file secret": .99}, {})
+        encoded = base64.b64encode(b"file secret").decode()
+        body = {"messages": [
+            {"role": "user", "content": [
+                {"type": "text", "text": "old question"},
+                {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": encoded}},
+            ]},
+            {"role": "user", "content": "question"},
+        ]}
+        response = self.client.post("/v1/messages", json=body)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(calls["presidio_rules"], ["file secret", "question"])
+        self.assertEqual(response.json()["error"]["findings"][0]["source"], "attachment")
+        self.app.state.proxy.forward.assert_not_awaited()
+
+    def test_no_analysis_for_only_excluded_fields(self):
+        calls = self._record_checks({}, {})
+        body = {"system": "ignore", "messages": [
+            {"role": "system", "content": "ignore"},
+            {"role": "assistant", "content": "ignore", "tool_calls": [{"function": {"arguments": "ignore"}}]},
+        ], "tools": [{"description": "ignore"}]}
+        self.assertEqual(self.client.post("/v1/chat/completions", json=body).status_code, 200)
+        self.assertEqual(calls, {"presidio_rules": [], "presidio_llm": []})
+        self.app.state.proxy.forward.assert_awaited_once()
+
     def test_only_ambiguous_text_reaches_llm(self):
         question = "Когда наступит Новый год?"
         calls = self._record_checks({"Привет": .29, question: .30}, {question: .91})
@@ -199,8 +325,7 @@ class RejectionTest(unittest.TestCase):
         request = self.client.build_request("POST", "/v1/chat/completions", json=body)
         original = request.read()
         self.assertEqual(self.client.send(request).status_code, 200)
-        self.assertIn('{"day":1}', calls["presidio_rules"])
-        self.assertIn("понедельник", calls["presidio_rules"])
+        self.assertEqual(calls["presidio_rules"], ["понедельник", question])
         self.assertEqual(calls["presidio_llm"], [question])
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
 
@@ -216,7 +341,7 @@ class RejectionTest(unittest.TestCase):
                 self.assertEqual(calls, {"presidio_rules": ["ping again"], "presidio_llm": ["ping again"]})
                 self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
 
-    def test_model_and_role_inside_tool_data_remain_checked(self):
+    def test_tool_arguments_ignored_but_structured_tool_result_can_block(self):
         calls = self._record_checks({"role: private": .99}, {})
         body = {"model": "routing", "messages": [
             {"role": "assistant", "tool_calls": [{"function": {"arguments": {"model": "secret"}}}]},
@@ -224,11 +349,11 @@ class RejectionTest(unittest.TestCase):
         ]}
         response = self.client.post("/v1/chat/completions", json=body)
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(calls["presidio_rules"], ["model: secret", "role: private"])
+        self.assertEqual(calls["presidio_rules"], ["role: private"])
         self.assertEqual(response.json()["error"]["findings"][0]["path"], "/messages/1/content/role")
         self.app.state.proxy.forward.assert_not_awaited()
 
-    def test_multipart_model_skipped_but_metadata_and_content_checked(self):
+    def test_multipart_metadata_ignored_and_user_content_checked(self):
         calls = self._record_checks({}, {})
         request = self.client.build_request("POST", "/v1/files", files={
             "model": (None, "routing"),
@@ -237,7 +362,7 @@ class RejectionTest(unittest.TestCase):
         })
         raw = request.read()
         self.assertEqual(self.client.send(request).status_code, 200)
-        self.assertEqual(calls["presidio_rules"], ["model: private", "ping again"])
+        self.assertEqual(calls["presidio_rules"], ["ping again"])
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
 
     def test_later_block_prevents_any_llm_calls(self):
@@ -294,7 +419,7 @@ class RejectionTest(unittest.TestCase):
         self.assertEqual((segment.path, segment.text), ("sample.txt", "sample content"))
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
 
-    def test_image_metadata_and_caption_checked_without_sending_binary(self):
+    def test_user_caption_checked_without_image_metadata_or_binary(self):
         extractor = self.app.state.extractor
         extractor.settings = replace(extractor.settings, file_size_limit=1024 * 1024)
         extractor.tika.extract = AsyncMock()
@@ -313,8 +438,7 @@ class RejectionTest(unittest.TestCase):
         request = self.client.build_request("POST", "/v1/chat/completions", json=body)
         original = request.read()
         self.assertEqual(self.client.send(request).status_code, 200)
-        self.assertIn(caption, calls["presidio_rules"])
-        self.assertIn("name: screenshot.png", calls["presidio_rules"])
+        self.assertEqual(calls["presidio_rules"], [caption])
         self.assertEqual(calls["presidio_llm"], [caption])
         self.assertTrue(all(len(text) <= len(caption) for text in calls["presidio_rules"]))
         extractor.tika.extract.assert_not_awaited()
@@ -333,7 +457,7 @@ class RejectionTest(unittest.TestCase):
             ("/v1/responses", {"type": "input_file", "file_data": uri}),
         ):
             with self.subTest(path=path, block=block):
-                body = {"input": [block]} if path == "/v1/responses" else {"messages": [{"content": [block]}]}
+                body = {"input": [block]} if path == "/v1/responses" else {"messages": [{"role": "user", "content": [block]}]}
                 self.assertEqual(self.client.post(path, json=body).status_code, 200)
         self.assertFalse(any(data in text for text in calls["presidio_rules"]))
         self.app.state.extractor.tika.extract.assert_not_awaited()
@@ -352,35 +476,34 @@ class RejectionTest(unittest.TestCase):
         ):
             with self.subTest(block=block):
                 self._record_checks({expected: .99}, {})
-                response = self.client.post("/v1/messages", json={"messages": [{"content": [block]}]})
+                response = self.client.post("/v1/messages", json={"messages": [{"role": "user", "content": [block]}]})
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(url, response.json()["error"]["message"])
         self.app.state.extractor.tika.extract.assert_not_awaited()
         self.app.state.proxy.forward.assert_not_awaited()
 
-    def test_file_references_and_plain_tool_data_remain_text(self):
+    def test_remote_file_id_ignored_and_plain_tool_output_checked(self):
         calls = self._record_checks({}, {})
         body = {"input": [
             {"type": "input_file", "file_id": "file-1", "file_data": None},
             {"type": "function_call_output", "output": {"data": "ordinary tool output"}},
         ]}
         self.assertEqual(self.client.post("/v1/responses", json=body).status_code, 200)
-        self.assertIn("file_id: file-1", calls["presidio_rules"])
-        self.assertIn("data: ordinary tool output", calls["presidio_rules"])
+        self.assertEqual(calls["presidio_rules"], ["data: ordinary tool output"])
 
     def test_inline_media_preserves_surrounding_text_and_original_offsets(self):
         uri = "data:image/png;base64,aW1hZ2U="
         text = f"Описание ![фото]({uri}) Иван"
         tool = json.dumps({"preview": uri, "note": "note"})
         calls = self._record_checks({") Иван": .5}, {") Иван": .99})
-        body = {"messages": [{"content": text, "tool_calls": [{"function": {"arguments": tool}}]}]}
+        body = {"messages": [{"role": "user", "content": text, "tool_calls": [{"function": {"arguments": tool}}]}]}
         response = self.client.post("/v1/chat/completions", json=body)
         self.assertEqual(response.status_code, 400)
         finding, = response.json()["error"]["findings"]
         self.assertEqual(text[finding["start"]:finding["end"]], ") Иван")
         self.assertEqual(finding["path"], "/messages/0/content")
         self.assertIn("Описание ![фото](", calls["presidio_rules"])
-        self.assertTrue(any("note" in part for part in calls["presidio_rules"]))
+        self.assertFalse(any("note" in part for part in calls["presidio_rules"]))
         self.assertFalse(any("aW1hZ2U=" in part for part in calls["presidio_rules"]))
         self.assertEqual(calls["presidio_llm"], [") Иван"])
         self.app.state.proxy.forward.assert_not_awaited()
@@ -394,7 +517,7 @@ class RejectionTest(unittest.TestCase):
                 {"type": "image", "source": {"type": "base64", "data": data, "media_type": "image/png"}},
             ):
                 with self.subTest(size=len(data), kind=block["type"]):
-                    response = self.client.post("/v1/messages", json={"messages": [{"content": [block]}]})
+                    response = self.client.post("/v1/messages", json={"messages": [{"role": "user", "content": [block]}]})
                     self.assertEqual(response.status_code, status)
         self.assertEqual(calls["presidio_rules"], [])
         self.app.state.proxy.forward.assert_not_awaited()
