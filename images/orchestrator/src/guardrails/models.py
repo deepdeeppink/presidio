@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -6,13 +6,27 @@ class Segment:
     text: str
     source: str
     path: str
-    offset: int = 0  # Position of this text after an inline media attachment.
+    # Add to analyzer offsets to get positions in the original field. Synthetic labels use a negative offset.
+    offset: int = 0
 
 
 @dataclass(frozen=True)
 class Finding:
     entity_type: str
     score: float
+    start: int
+    end: int
+    recognizer: str
+
+
+@dataclass(frozen=True)
+class ReportedFinding(Finding):
+    code: str
+    category: str
+    source: str
+    path: str = field(repr=False)
+    value: str = field(repr=False)
+    possible: bool
 
 
 @dataclass(frozen=True)
@@ -30,6 +44,8 @@ class SegmentAnalysis:
 class Decision:
     final_layer: str
     codes: tuple[str, ...] = ()
+    findings: tuple[ReportedFinding, ...] = ()
+    findings_total: int = 0
 
     @property
     def allowed(self) -> bool:

@@ -38,6 +38,12 @@ spec:
               value: {{ .Values.orchestrator.levelUp | quote }}
             - name: LEVEL_DOWN
               value: {{ .Values.orchestrator.levelDown | quote }}
+            {{- $findingsLimit := .Values.orchestrator.errorFindingsLimit | toString }}
+            {{- if not (regexMatch "^[0-3]$" $findingsLimit) }}
+              {{- fail "orchestrator.errorFindingsLimit must be an integer from 0 to 3" }}
+            {{- end }}
+            - name: ERROR_FINDINGS_LIMIT
+              value: {{ $findingsLimit | quote }}
             {{- if not (regexMatch "^https?://[^/@?# ]+/?$" .Values.bifrost.url) }}
               {{- fail "bifrost.url must be an HTTP(S) root URL without /v1" }}
             {{- end }}

@@ -32,17 +32,32 @@ class RemoteNerTest(unittest.TestCase):
         self.urlopen = self.enterContext(patch("urllib.request.urlopen"))
         self.recognizer = ner.RemoteNerRecognizer()
 
-    def test_person_labels_do_not_block_single_word_or_override_name_rule(self):
+    def test_person_labels_preserve_ner_confidence_without_aggregate_duplicates(self):
         engine = AnalyzerEngineProvider(
             CONFIG / "analyzer.yaml", CONFIG / "nlp.yaml", CONFIG / "rules-registry.yaml"
         ).create_engine()
         for label in ("PERSON", "full_name", "ru_pii_person"):
-            for text, expected in (("челленджу", []), ("Иван Петров", [("PERSON", .45)])):
+            for text, score in (("Серёга", 1.0), ("Петров", .99), ("Иван Петров", .87)):
                 with self.subTest(label=label, text=text):
-                    findings = [{"text": text, "start": 0, "end": len(text), "confidence": 1.0}]
+                    findings = [{"text": text, "start": 0, "end": len(text), "confidence": score}]
                     self.urlopen.return_value = response({label: findings, "ru_pii": findings})
                     results = engine.analyze(text=text, language="ru", entities=["PERSON"])
-                    self.assertEqual([(r.entity_type, r.score) for r in results], expected)
+                    self.assertEqual([(r.entity_type, r.score) for r in results], [("PERSON", score)])
+
+    def test_person_rule_does_not_match_ordinary_russian_sentences(self):
+        engine = AnalyzerEngineProvider(
+            CONFIG / "analyzer.yaml", CONFIG / "nlp.yaml", CONFIG / "rules-registry.yaml"
+        ).create_engine()
+        self.urlopen.side_effect = lambda *args, **kwargs: response({})
+        for text in ("Серёга", "Привет, Серёга!", "Серёга напиши отчёт", "Как собрать проект",
+                     "как собрать проект", "подготовь отчёт за прошлую неделю", "челленджу"):
+            with self.subTest(text=text):
+                self.assertEqual(engine.analyze(text=text, language="ru", entities=["PERSON"]), [])
+        for text, span in (("Иван Петров", "Иван Петров"), ("Иван Сергеевич Петров", "Иван Сергеевич Петров"),
+                           ("Фамилия: Петров", "Петров"), ("фамилия = петров-сидоров", "петров-сидоров")):
+            with self.subTest(text=text):
+                result, = engine.analyze(text=text, language="ru", entities=["PERSON"])
+                self.assertEqual((text[result.start:result.end], result.score), (span, .45))
 
     def test_internal_url_matches_uralsib_in_host_only(self):
         engine = AnalyzerEngineProvider(

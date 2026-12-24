@@ -89,6 +89,7 @@ class ComboContractTest(unittest.TestCase):
     def test_configuration_is_explicit_and_fail_closed(self):
         settings = Settings.from_env(ENV)
         self.assertEqual(settings.tdecision_timeout, 40)
+        self.assertEqual(settings.error_findings_limit, 3)
         self.assertNotIn("internal-key", repr(settings))
         self.assertNotIn("external-key", repr(settings))
         for override in (
@@ -96,10 +97,17 @@ class ComboContractTest(unittest.TestCase):
             {"BIFROST_URL": "http://user:pass@gateway"}, {"BIFROST_URL": "http://internal?x=y"},
             {"BIFROST_VK": ""}, {"BIFROST_VK": "external-key"},
             {"TDECISION_TIMEOUT": "0s"},
+            {"ERROR_FINDINGS_LIMIT": "-1"}, {"ERROR_FINDINGS_LIMIT": "4"},
+            {"ERROR_FINDINGS_LIMIT": "1.5"},
         ):
             with self.subTest(override=override), self.assertRaises(ConfigurationError):
                 Settings.from_env({**ENV, **override})
         catalog = yaml.safe_load(CATALOG.read_bytes())
+        self.assertEqual(ComboPolicy(catalog).requires_confirmation, {"PERSON"})
+        catalog["entities"][0]["requires_confirmation"] = "false"
+        with self.assertRaises(ConfigurationError):
+            ComboPolicy(catalog)
+        catalog["entities"][0].pop("requires_confirmation")
         catalog["entities"][0].pop("combo_code")
         with self.assertRaises(ConfigurationError):
             ComboPolicy(catalog)
@@ -157,17 +165,117 @@ class ComboGatewayTest(unittest.TestCase):
         self.assertEqual(len(self.targets), 3)
         self.assertEqual(self.decisions, [])
 
+    def test_person_never_blocks_without_confirmation_even_at_full_confidence(self):
+        for text, score in (("Серёга", .30), ("Сергей", .92), ("Серёга", .99), ("Сергей Иванович", 1.0)):
+            with self.subTest(text=text, score=score):
+                self.findings = {text: [("PERSON", score)]}
+                body = json.dumps({"input": text}, ensure_ascii=False).encode()
+                self.decisions.clear()
+                response = self.client.post("/v1/responses", content=body, headers={"Content-Type": "application/json"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.targets[-1].content, body)
+                request, = self.decisions
+                check = json.loads(request.content)
+                self.assertEqual(json.loads(check["state"]), {"message": text, "detector_hints": "PERSON"})
+                self.assertIn("surname", check["questions"]["rules"]["instructions"])
+
+    def test_surname_block_requires_model_confirmation_and_uses_original_score(self):
+        self.findings = {"Петров": [("PERSON", .999)]}
+        self.reply = httpx.Response(200, json=answer("C1"))
+        response = self.client.post("/v1/responses", json={"input": "Петров"})
+        self.assertEqual(response.status_code, 400)
+        error = response.json()["error"]
+        self.assertEqual((error["layer"], error["codes"]), ("tdecision", ["P1"]))
+        finding, = error["findings"]
+        self.assertEqual((finding["value"], finding["score"], finding["possible"]), ("Петров", .999, True))
+        self.assertEqual(len(self.decisions), 1)
+        self.assertFalse(self.targets)
+
+    def test_person_does_not_override_or_appear_in_mandatory_bans(self):
+        for entity, expected in (("EMAIL_ADDRESS", "P1"), ("PASSWORD", "T1")):
+            with self.subTest(entity=entity):
+                self.findings = {"Серёга": [("PERSON", 1)], "mandatory": [(entity, .92)]}
+                response = self.client.post("/v1/responses", json={"input": ["Серёга", "mandatory"]})
+                error = response.json()["error"]
+                self.assertEqual((error["layer"], error["codes"]), ("presidio_rules", [expected]))
+                self.assertEqual([item["value"] for item in error["findings"]], ["mandatory"])
+                self.assertNotIn("Серёга", response.text)
+        self.assertFalse(self.decisions or self.targets)
+
+    def test_person_requires_confirmation_even_when_the_model_is_unavailable(self):
+        self.findings = {"Серёга": [("PERSON", 1)]}
+        self.reply = httpx.ConnectError("unavailable")
+        response = self.client.post("/v1/responses", json={"input": "Серёга"})
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("Серёга", response.text)
+        self.assertEqual(len(self.decisions), 1)
+        self.assertFalse(self.targets)
+
     def test_mandatory_bans_stop_before_c0_and_deduplicate_codes(self):
         self.findings["private text"] = [("PASSWORD", .92), ("USERNAME", .98), ("PERSON", .91)]
         first = self.client.post(ENDPOINT, json=BODY)
         self.assertEqual(first.status_code, 400)
         self.assertEqual(first.json()["error"]["codes"], ["T1"])
-        self.assertNotIn("private", first.text)
+        item, = first.json()["error"]["findings"]
+        self.assertEqual((item["code"], item["value"], item["possible"]), ("T1", "private text", False))
+        self.assertEqual((item["score"], item["entity_type"]), (.98, "USERNAME"))
         self.findings["late"] = [("IP_ADDRESS", .95), ("RU_INN", 1), ("BANK_ACCOUNT", .99)]
         response = self.client.post("/v1/responses", json={"input": ["early", "private text", "late"]})
         self.assertEqual(response.json()["error"]["codes"], ["P1", "B1", "T1", "T2"])
+        error = response.json()["error"]
+        self.assertEqual(error["findings_total"], 2)
+        self.assertEqual([item["value"] for item in error["findings"]], ["private text", "late"])
         self.assertEqual(self.decisions, [])
         self.assertEqual(self.targets, [])
+
+    def test_limit_applies_to_the_whole_request_and_preserves_every_code(self):
+        samples = ["first@example.org", "second@example.org", "10.0.0.5", "fourth-secret"]
+        self.findings = {text: [(entity, .93)] for text, entity in
+                         zip(samples, ("EMAIL_ADDRESS", "EMAIL_ADDRESS", "IP_ADDRESS", "PASSWORD"))}
+        with self.assertLogs("guardrails", level="INFO") as logs:
+            response = self.client.post("/v1/responses", json={"input": samples})
+        error = response.json()["error"]
+        self.assertEqual(error["codes"], ["P1", "T1", "T2"])
+        self.assertEqual(error["findings_total"], 4)
+        self.assertTrue(error["findings_truncated"])
+        self.assertEqual([item["value"] for item in error["findings"]], samples[:3])
+        self.assertEqual(error["findings"][0]["category"], "PERSONAL_DATA")
+        for value in samples:
+            self.assertNotIn(value, "\n".join(logs.output))
+        self.assertNotIn(samples[-1], response.text)
+        self.assertFalse(self.decisions or self.targets)
+
+    def test_possible_matches_are_limited_to_model_codes(self):
+        samples = ["Иван Петров", "other-secret", "Анна Иванова"]
+        self.findings = {samples[0]: [("PERSON", .45)], samples[1]: [("PASSWORD", .8)],
+                         samples[2]: [("PERSON", .55)]}
+        self.reply = httpx.Response(200, json=answer("C1"))
+        with patch.object(self.app.state.cascade, "settings", replace(self.app.state.settings, error_findings_limit=1)):
+            response = self.client.post("/v1/responses", json={"input": samples})
+        error = response.json()["error"]
+        self.assertEqual(error["codes"], ["P1"])
+        self.assertEqual(error["findings_total"], 2)
+        self.assertTrue(error["findings_truncated"])
+        shown, = error["findings"]
+        self.assertEqual((shown["value"], shown["possible"], shown["score"]), (samples[0], True, .45))
+        self.assertIn(samples[0], error["message"])
+        self.assertNotIn(samples[1], response.text)
+        self.assertNotIn(samples[2], response.text)
+        self.assertEqual(len(self.decisions), 1)
+        self.assertFalse(self.targets)
+
+    def test_zero_disables_excerpts_without_changing_decisions(self):
+        self.reply = httpx.Response(200, json=answer("C4"))
+        with patch.object(self.app.state.cascade, "settings", replace(self.app.state.settings, error_findings_limit=0)):
+            for score in (.30, .92):
+                self.findings["private text"] = [("PASSWORD", score)]
+                response = self.client.post(ENDPOINT, json=BODY)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"]["codes"], ["T1"])
+                self.assertEqual(response.json()["error"]["findings"], [])
+                self.assertNotIn("private text", response.text)
+        self.assertEqual(len(self.decisions), 1)
+        self.assertFalse(self.targets)
 
     def test_request_shape_scope_key_isolation_and_unchanged_stream(self):
         self.findings["tool result"] = [("IP_ADDRESS", .9199), ("PASSWORD", .5)]
@@ -232,13 +340,18 @@ class ComboGatewayTest(unittest.TestCase):
         error = response.json()["error"]
         self.assertEqual(error["type"], "invalid_request_error")
         self.assertEqual(error["codes"], ["T1", "T2"])
-        self.assertNotIn("findings", error)
+        self.assertEqual(error["layer"], "tdecision")
+        finding, = error["findings"]
+        self.assertEqual((finding["code"], finding["value"], finding["possible"]), ("T1", "private text", True))
+        self.assertIn("Возможные совпадения", error["message"])
         for code in error["codes"]:
             self.assertIn(self.combo.policy.reasons[code], error["message"])
         log = "\n".join(logs.output)
-        for expected in ("request_id=combo-test", "rules=combo-v1", "elapsed=", "status=blocked", "codes=T1,T2"):
+        for expected in ("request_id=combo-test", "rules=combo-v2", "elapsed=", "status=blocked", "codes=T1,T2"):
             self.assertIn(expected, log)
-        for private in ("private text", "internal-key", "external-key", "PASSWORD", "probabilities"):
+        for private in ("private text", "PASSWORD"):
+            self.assertNotIn(private, log)
+        for private in ("internal-key", "external-key", "probabilities", "excluded"):
             self.assertNotIn(private, log + response.text)
         self.assertFalse(self.targets)
 

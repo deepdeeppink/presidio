@@ -10,7 +10,7 @@ import httpx
 from .config import Settings
 from .errors import AnalyzerUnavailable, ConfigurationError
 from .metrics import ANALYSIS_DURATION
-from .models import Decision, Segment, SegmentAnalysis
+from .models import Finding, Segment, SegmentAnalysis
 from .net import strict_json
 
 
@@ -42,6 +42,7 @@ class ComboPolicy:
             raise ConfigurationError("Требуются объяснения для всех кодов combo")
         self.codes = {}
         self.hints = {}
+        self.requires_confirmation: set[str] = set()
         for entity in catalog["entities"]:
             name = entity["entity_type"]
             code = entity.get("combo_code")
@@ -50,11 +51,19 @@ class ComboPolicy:
                 raise ConfigurationError(f"Некорректная политика combo для {name}")
             self.codes[name] = code
             self.hints[name] = hint
+            confirm = entity.get("requires_confirmation", False)
+            if not isinstance(confirm, bool):
+                raise ConfigurationError(f"requires_confirmation должен быть логическим значением для {name}")
+            if confirm:
+                self.requires_confirmation.add(name)
+
+    def is_mandatory(self, finding: Finding, level_up: float) -> bool:
+        return finding.score >= level_up and finding.entity_type not in self.requires_confirmation
 
     def mandatory_codes(self, rules: tuple[SegmentAnalysis, ...], level_up: float) -> tuple[str, ...]:
         mandatory = {
             self.codes[finding.entity_type]
-            for analysis in rules for finding in analysis.findings if finding.score >= level_up
+            for analysis in rules for finding in analysis.findings if self.is_mandatory(finding, level_up)
         }
         return tuple(code for code in RULES if code in mandatory)
 
@@ -142,9 +151,8 @@ class TDecisionClient:
 
     async def analyze(
         self, segments: tuple[Segment, ...], rules: tuple[SegmentAnalysis, ...], *, request_id: str,
-    ) -> Decision:
+    ) -> tuple[str, ...]:
         # Mandatory bans have already stopped the request in Cascade.
         hints = {self.policy.hints[f.entity_type] for result in rules for f in result.findings}
         message = "\n".join(segment.text for segment in segments)
-        codes = await self.check(message, ",".join(sorted(hints)) or "-", request_id=request_id)
-        return Decision("tdecision", codes)
+        return await self.check(message, ",".join(sorted(hints)) or "-", request_id=request_id)

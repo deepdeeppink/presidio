@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Iterable
+from heapq import nsmallest
 from pathlib import Path
 from time import perf_counter
 
@@ -11,7 +12,7 @@ import yaml
 from .config import Settings
 from .errors import AnalyzerUnavailable, ConfigurationError
 from .metrics import ANALYSIS_DURATION
-from .models import Decision, Finding, Segment, SegmentAnalysis
+from .models import Decision, Finding, ReportedFinding, Segment, SegmentAnalysis
 from .net import strict_json
 from .tdecision import ComboPolicy, TDecisionClient
 
@@ -140,7 +141,13 @@ class PresidioClient:
         score = item["score"]
         if type(score) not in (int, float) or not 0 <= score <= 1:
             raise ValueError("Некорректный score")
-        return Finding(entity_type, score)
+        metadata = item.get("recognition_metadata") or {}
+        if not isinstance(metadata, dict):
+            raise ValueError("Некорректные метаданные распознавателя")
+        recognizer = metadata.get("recognizer_name") or entity_type
+        if not isinstance(recognizer, str):
+            raise ValueError("Некорректное имя распознавателя")
+        return Finding(entity_type, score, start, end, recognizer)
 
 
 def _field_group(segment: Segment) -> str:
@@ -223,7 +230,52 @@ class Cascade:
         maximum = max((result.score for result in rules if result.findings), default=None)
         if maximum is None or maximum < self.settings.level_down:
             return Decision("presidio_rules")
-        if maximum >= self.settings.level_up:
-            codes = self.combo.policy.mandatory_codes(rules, self.settings.level_up)
-            return Decision("presidio_rules", codes)
-        return await self.combo.analyze(segments, rules, request_id=request_id)
+        codes = self.combo.policy.mandatory_codes(rules, self.settings.level_up)
+        if codes:
+            layer = "presidio_rules"
+        else:
+            layer = "tdecision"
+            codes = await self.combo.analyze(segments, rules, request_id=request_id)
+        if not codes or not self.settings.error_findings_limit:
+            return Decision(layer, codes)
+        return self._explain_block(layer, codes, rules)
+
+    def _explain_block(
+        self, layer: str, codes: tuple[str, ...], rules: tuple[SegmentAnalysis, ...],
+    ) -> Decision:
+        # T-Decision classifies the entire request. Only Presidio supplies actual spans.
+        possible = layer == "tdecision"
+        reported = []
+        total = 0
+        for analysis in rules:
+            segment = analysis.segment
+            # Several recognizers can report the same span. Keep one excerpt and all decision codes.
+            matches: dict[tuple[int, int], Finding] = {}
+            for finding in analysis.findings:
+                code = self.combo.policy.codes[finding.entity_type]
+                if code not in codes:
+                    continue
+                if not possible and not self.combo.policy.is_mandatory(finding, self.settings.level_up):
+                    continue
+                start = max(0, segment.offset + finding.start)
+                end = segment.offset + finding.end
+                if end <= start:  # The match covers only a synthetic field label.
+                    continue
+                key = (start, end)
+                if key not in matches or finding.score > matches[key].score:
+                    matches[key] = finding
+            total += len(matches)
+            remaining = self.settings.error_findings_limit - len(reported)
+            if not remaining:
+                continue
+            for start, end in nsmallest(remaining, matches):
+                finding = matches[start, end]
+                reported.append(ReportedFinding(
+                    code=self.combo.policy.codes[finding.entity_type], possible=possible,
+                    entity_type=finding.entity_type,
+                    category=self.client.catalog.categories[finding.entity_type],
+                    score=finding.score, recognizer=finding.recognizer,
+                    source=segment.source, path=segment.path, start=start, end=end,
+                    value=segment.text[start - segment.offset:end - segment.offset],
+                ))
+        return Decision(layer, codes, tuple(reported), total)

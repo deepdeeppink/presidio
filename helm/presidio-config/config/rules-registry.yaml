@@ -37,7 +37,11 @@ recognizers:
     supported_language: ru
     patterns:
       - name: cyrillic_name_candidate
-        regex: "(?<![А-ЯЁа-яё])[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?(?:\\s+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?){1,2}(?![А-ЯЁа-яё])"
+        # Scope case sensitivity to this pattern. The registry enables IGNORECASE globally.
+        regex: '(?-i:(?<![А-ЯЁа-яё])[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?(?:[ \t]+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?){1,2}(?![А-ЯЁа-яё]))'
+        score: 0.45
+      - name: labelled_surname
+        regex: '(?<=\bфамилия[ \t]{0,8}[:=—–-][ \t]{0,8})[А-ЯЁа-яё]{2,}(?:-[А-ЯЁа-яё]{2,})?(?![А-ЯЁа-яё])'
         score: 0.45
   - name: ru_passport
     type: custom

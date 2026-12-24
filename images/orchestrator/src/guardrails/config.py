@@ -56,6 +56,7 @@ class Settings:
     entities_path: str
     level_up: float
     level_down: float
+    error_findings_limit: int
     file_size_limit: int
     session_header: str
     request_id_header: str
@@ -94,12 +95,15 @@ class Settings:
         try:
             level_up = float(env.get("LEVEL_UP", "0.92"))
             level_down = float(env.get("LEVEL_DOWN", "0.3"))
+            error_findings_limit = int(env.get("ERROR_FINDINGS_LIMIT", "3"))
             file_size_limit = int(_required(env, "FILE_SIZE_LIMIT"))
             rules_concurrency = int(env.get("PRESIDIO_RULES_CONCURRENCY", "1"))
         except ValueError as exc:
             raise ConfigurationError("Числовые настройки имеют неверный формат") from exc
         if not 0 <= level_down < level_up <= 1:
             raise ConfigurationError("Требуется 0 <= LEVEL_DOWN < LEVEL_UP <= 1")
+        if not 0 <= error_findings_limit <= 3:
+            raise ConfigurationError("ERROR_FINDINGS_LIMIT должен быть от 0 до 3")
         if file_size_limit <= 0:
             raise ConfigurationError("FILE_SIZE_LIMIT должен быть положительным")
         if rules_concurrency < 1:
@@ -109,6 +113,7 @@ class Settings:
             entities_path=env.get("ENTITIES_PATH", "/etc/guardrails/entities.yaml"),
             level_up=level_up,
             level_down=level_down,
+            error_findings_limit=error_findings_limit,
             file_size_limit=file_size_limit,
             session_header=env.get("SESSION_HEADER", "X-Session-Id"),
             request_id_header=env.get("REQUEST_ID_HEADER", "X-Request-Id"),

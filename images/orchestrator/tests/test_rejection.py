@@ -38,7 +38,8 @@ class RejectionTest(unittest.TestCase):
 
     def test_protocols(self):
         async def analyze(url, layer, segment, *, request_id):
-            findings = tuple(Finding("EMAIL_ADDRESS", score) for score in (.5, .99, .92))
+            findings = tuple(Finding("EMAIL_ADDRESS", score, start, start + 6, "email")
+                             for start, score in ((14, .92), (0, .5), (7, .99)))
             return SegmentAnalysis(layer, segment, findings)
 
         self.app.state.cascade.client.analyze = analyze
@@ -50,8 +51,13 @@ class RejectionTest(unittest.TestCase):
                 error = response.json()["error"]
                 self.assertEqual(error["codes"], ["P1"])
                 self.assertIn("персональные данные", error["message"])
-                self.assertNotIn("findings", error)
-                self.assertNotIn("@", response.text)
+                self.assertEqual(error["layer"], "presidio_rules")
+                self.assertEqual([item["value"] for item in error["findings"]], ["b@b.ru", "c@c.ru"])
+                self.assertFalse(any(item["possible"] for item in error["findings"]))
+                self.assertIn("b@b.ru", error["message"])
+                self.assertIn("символы 8–13", error["message"])
+                self.assertNotIn("a@a.ru", response.text)
+                self.assertEqual(response.headers["cache-control"], "no-store")
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_tdecision_rejection_shows_only_confirmed_codes(self):
@@ -60,6 +66,9 @@ class RejectionTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         error = response.json()["error"]
         self.assertEqual(error["codes"], ["B1"])
+        self.assertEqual(error["findings"], [])
+        self.assertEqual(error["findings_total"], 0)
+        self.assertNotIn("Возможные совпадения", error["message"])
         self.assertNotIn("Иван", response.text)
         self.assertNotIn("P1", response.text)
         self.assertEqual(calls["tdecision"], ["Я: Иван Лев"])
@@ -151,18 +160,18 @@ class RejectionTest(unittest.TestCase):
                     self.assertNotIn("private", logs.output[0])
         self.app.state.proxy.forward.assert_not_awaited()
 
-    def _record_checks(self, rules, result=()):
+    def _record_checks(self, rules, result=(), *, entity="PERSON"):
         calls = {"presidio_rules": [], "tdecision": []}
 
         async def analyze(url, layer, segment, *, request_id):
             calls[layer].append(segment.text)
             score = rules.get(segment.text)
-            findings = () if score is None else (Finding("PERSON", score),)
+            findings = () if score is None else (Finding(entity, score, 0, len(segment.text), "test"),)
             return SegmentAnalysis(layer, segment, findings)
 
         async def check(message, hints, *, request_id):
             calls["tdecision"].append(message)
-            self.assertEqual(hints, "PERSON")
+            self.assertEqual(hints, entity)
             if isinstance(result, Exception):
                 raise result
             return result
@@ -200,7 +209,7 @@ class RejectionTest(unittest.TestCase):
         self.assertEqual(self.app.state.proxy.forward.await_args.args[0].url.query, "extra=ignore")
 
     def test_anthropic_results_only_turn_does_not_replace_question(self):
-        calls = self._record_checks({"sensitive result": .99})
+        calls = self._record_checks({"sensitive result": .99}, entity="EMAIL_ADDRESS")
         body = {"system": [{"type": "text", "text": "ignore"}], "messages": [
             {"role": "user", "content": "old"},
             {"role": "user", "content": [{"type": "text", "text": "question"}]},
@@ -273,7 +282,7 @@ class RejectionTest(unittest.TestCase):
         self.assertEqual(calls["presidio_rules"], ["latest", "result", "custom"])
 
     def test_old_user_attachment_and_latest_question_are_checked(self):
-        calls = self._record_checks({"file secret": .99})
+        calls = self._record_checks({"file secret": .99}, entity="PASSWORD")
         encoded = base64.b64encode(b"file secret").decode()
         body = {"messages": [
             {"role": "user", "content": [
@@ -331,7 +340,7 @@ class RejectionTest(unittest.TestCase):
                 self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
 
     def test_tool_arguments_ignored_but_structured_tool_result_can_block(self):
-        calls = self._record_checks({"role: private": .99})
+        calls = self._record_checks({"role: private": .99}, entity="PASSWORD")
         body = {"model": "routing", "messages": [
             {"role": "assistant", "tool_calls": [{"function": {"arguments": {"model": "secret"}}}]},
             {"role": "tool", "content": {"role": "private"}},
@@ -340,6 +349,9 @@ class RejectionTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(calls["presidio_rules"], ["role: private"])
         self.assertEqual(self.app.state.cascade.client.analyze.await_args.args[2].path, "/messages/1/content/role")
+        finding, = response.json()["error"]["findings"]
+        self.assertEqual(finding["source"], "tool_result")
+        self.assertEqual((finding["value"], finding["start"], finding["end"]), ("private", 0, 7))
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_multipart_metadata_ignored_and_user_content_checked(self):
@@ -355,10 +367,12 @@ class RejectionTest(unittest.TestCase):
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], raw)
 
     def test_later_block_prevents_tdecision(self):
-        calls = self._record_checks({"Иван": .50, "Пётр": .92})
-        response = self.client.post("/v1/responses", json={"input": ["Иван", "Пётр"]})
+        calls = self._record_checks({"weak": .50, "strong": .92}, entity="PASSWORD")
+        response = self.client.post("/v1/responses", json={"input": ["weak", "strong"]})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.app.state.cascade.client.analyze.await_args.args[2].path, "/input/1")
+        self.assertNotIn("weak", response.text)
+        self.assertIn("strong", response.json()["error"]["message"])
         self.assertEqual(calls["tdecision"], [])
         self.app.state.proxy.forward.assert_not_awaited()
 
@@ -370,7 +384,10 @@ class RejectionTest(unittest.TestCase):
             self.assertEqual(response.status_code, 400)
             error = response.json()["error"]
             self.assertEqual(error["codes"], ["P1"])
-            self.assertNotIn("Иван", response.text)
+            self.assertEqual([item["path"] for item in error["findings"]], ["/input/1", "/input/2", "/input/3"])
+            self.assertEqual([item["value"] for item in error["findings"]], ["Иван", "Пётр", "Иван"])
+            self.assertTrue(all(item["possible"] for item in error["findings"]))
+            self.assertIn("Возможные совпадения", error["message"])
         self.assertEqual(calls["presidio_rules"], ["Привет", "Иван", "Пётр"] * 2)
         self.assertEqual(calls["tdecision"], ["Привет\nИван\nПётр\nИван"] * 2)
         self.app.state.proxy.forward.assert_not_awaited()
@@ -388,6 +405,8 @@ class RejectionTest(unittest.TestCase):
         response = self.client.post("/v1/responses", json={"input": ["Привет", "Иван"]})
         self.assertEqual(response.status_code, 503)
         self.assertEqual(calls["tdecision"], ["Привет\nИван"])
+        self.assertNotIn("Иван", response.text)
+        self.assertNotIn("findings", response.json()["error"])
         self.app.state.proxy.forward.assert_not_awaited()
 
     def test_file_analyzed_and_forwarded_unchanged(self):
@@ -406,6 +425,28 @@ class RejectionTest(unittest.TestCase):
         segment = analyze.await_args.args[2]
         self.assertEqual((segment.path, segment.text), ("sample.txt", "sample content"))
         self.assertEqual(self.app.state.proxy.forward.await_args.args[1], original)
+
+    def test_attachment_quotes_only_matched_text_and_escapes_control_characters(self):
+        value = 'Иван\n"Петров"'
+        text = f"До {value} После"
+
+        async def analyze(url, layer, segment, *, request_id):
+            finding = Finding("PASSWORD", .95, 3, 3 + len(value), "test_recognizer")
+            return SegmentAnalysis(layer, segment, (finding,))
+
+        self.app.state.cascade.client.analyze = analyze
+        with self.assertLogs("guardrails", level="INFO") as logs:
+            response = self.client.post("/v1/files", files={"file": ("sample.txt", text.encode(), "text/plain")})
+        error = response.json()["error"]
+        item, = error["findings"]
+        self.assertEqual(item["source"], "attachment")
+        self.assertEqual((item["value"], item["recognizer"]), (value, "test_recognizer"))
+        self.assertEqual(item["path"], "sample.txt")
+        self.assertIn(json.dumps(value, ensure_ascii=False), error["message"])
+        self.assertNotIn("После", response.text)
+        for private in ("Иван", "sample.txt"):
+            self.assertNotIn(private, "\n".join(logs.output))
+        self.app.state.proxy.forward.assert_not_awaited()
 
     def test_user_caption_checked_without_image_metadata_or_binary(self):
         extractor = self.app.state.extractor
@@ -463,10 +504,10 @@ class RejectionTest(unittest.TestCase):
             ({"content_type": "image/png", "data": url}, "data: " + url),
         ):
             with self.subTest(block=block):
-                self._record_checks({expected: .99})
+                self._record_checks({expected: .99}, entity="INTERNAL_URL")
                 response = self.client.post("/v1/messages", json={"messages": [{"role": "user", "content": [block]}]})
                 self.assertEqual(response.status_code, 400)
-                self.assertNotIn(url, response.text)
+                self.assertEqual(response.json()["error"]["findings"][0]["value"], url)
         self.app.state.extractor.tika.extract.assert_not_awaited()
         self.app.state.proxy.forward.assert_not_awaited()
 
@@ -490,7 +531,10 @@ class RejectionTest(unittest.TestCase):
         segment = self.app.state.cascade.client.analyze.await_args.args[2]
         self.assertEqual(text[segment.offset:], ") Иван")
         self.assertEqual(segment.path, "/messages/0/content")
-        self.assertNotIn("Иван", response.text)
+        finding, = response.json()["error"]["findings"]
+        self.assertEqual((finding["start"], finding["end"]), (text.index(") Иван"), len(text)))
+        self.assertEqual(finding["value"], text[finding["start"]:finding["end"]])
+        self.assertNotIn(uri, response.text)
         self.assertIn("Описание ![фото](", calls["presidio_rules"])
         self.assertFalse(any("note" in part for part in calls["presidio_rules"]))
         self.assertFalse(any("aW1hZ2U=" in part for part in calls["presidio_rules"]))

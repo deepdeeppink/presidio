@@ -77,3 +77,14 @@ class ComboChartsTest(unittest.TestCase):
         for value in ("bifrost.url=http://bifrost/v1", "bifrost.secretKey="):
             with self.subTest(value=value):
                 self.assertNotEqual(render("orchestrator", value).returncode, 0)
+
+    def test_excerpt_limit_is_bounded_and_can_be_disabled(self):
+        for overrides, expected in (([], "3"), (["orchestrator.errorFindingsLimit=0"], "0"),
+                                    (["orchestrator.errorFindingsLimit=2"], "2")):
+            manifests = self.manifests("orchestrator", *overrides)
+            deployment = manifests["Deployment", "guardrails-orchestrator"]
+            container, = deployment["spec"]["template"]["spec"]["containers"]
+            env = {item["name"]: item.get("value") for item in container["env"]}
+            self.assertEqual(env["ERROR_FINDINGS_LIMIT"], expected)
+        for invalid in ("-1", "4", "true", "1.5"):
+            self.assertNotEqual(render("orchestrator", "orchestrator.errorFindingsLimit=" + invalid).returncode, 0)

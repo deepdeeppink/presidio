@@ -53,6 +53,7 @@ def _error_response(
         document = {"error": {"message": error.message, "type": error.error_type, "code": error.error_type}}
     if isinstance(error, PolicyViolation):
         document["error"].update(error.details)
+        return JSONResponse(document, status_code=error.status_code, headers={"Cache-Control": "no-store"})
     return JSONResponse(document, status_code=error.status_code)
 
 
@@ -116,7 +117,7 @@ def create_app() -> FastAPI:
                     perf_counter() - started, ",".join(decision.codes) or "-",
                 )
                 if not decision.allowed:
-                    error = PolicyViolation(decision.codes, catalog.policy.reasons)
+                    error = PolicyViolation(decision, catalog.policy.reasons)
                     REQUESTS.labels(outcome="blocked").inc()
                     return _error_response(request, error, request_id)
                 stage = "target_llm"

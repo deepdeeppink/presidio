@@ -192,12 +192,12 @@ class ContentExtractor:
         for match in _INLINE_MEDIA.finditer(segment.text):
             self._decode_base64(match[1])
             if start < match.start():
-                yield Segment(segment.text[start:match.start()], segment.source, segment.path, start)
+                yield Segment(segment.text[start:match.start()], segment.source, segment.path, segment.offset + start)
             start = match.end()
         if not start:
             yield segment
         elif start < len(segment.text):
-            yield Segment(segment.text[start:], segment.source, segment.path, start)
+            yield Segment(segment.text[start:], segment.source, segment.path, segment.offset + start)
 
     async def _read_json(
         self, document: Any, segments: list[Segment], file_numbers: Iterator[int], path: str = "",
@@ -213,10 +213,11 @@ class ContentExtractor:
             return
         if isinstance(value, (str, int, float)):
             text = str(value)
+            prefix = ""
             if key_name and key_name not in _RAW_TEXT_KEYS and not _MEDIA_HEADER.match(text):
-                text = f"{key_name}: {text}"
+                prefix = f"{key_name}: "
             source = {"result": "tool_result", "attachment": "attachment"}.get(kind, "request")
-            segments.append(Segment(text, source, path))
+            segments.append(Segment(prefix + text, source, path, -len(prefix)))
             return
         if isinstance(value, list):
             for item, location in _items(value, path):

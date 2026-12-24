@@ -213,7 +213,7 @@ class ProxyTest(unittest.TestCase):
                 await second.wait()
             else:
                 second.set()
-            finding = Finding("PERSON", .5)
+            finding = Finding("PERSON", .5, 0, len(segment.text), "test")
             return SegmentAnalysis(layer, segment, (finding,))
 
         async def check(message, hints, *, request_id):
@@ -229,7 +229,8 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         error = response.json()["error"]
         self.assertEqual(error["codes"], ["P1"])
-        self.assertNotIn("findings", error)
+        self.assertEqual([item["value"] for item in error["findings"]], ["first", "second", "first"])
+        self.assertTrue(all(item["possible"] for item in error["findings"]))
         self.assertIn("segments=3 unique=2 workers=2 fields=input=3", captured.output[0])
         self.assertNotIn("private-key", "\n".join(captured.output))
         self.assertEqual(self.server.requests, [])
