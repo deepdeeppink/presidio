@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Any
 
 
 @dataclass(frozen=True)
@@ -13,23 +12,7 @@ class Segment:
 @dataclass(frozen=True)
 class Finding:
     entity_type: str
-    category: str
     score: float
-    recognizer: str
-    value: str
-    start: int
-    end: int
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "entity_type": self.entity_type,
-            "category": self.category,
-            "score": self.score,
-            "recognizer": self.recognizer,
-            "value": self.value,
-            "start": self.start,
-            "end": self.end,
-        }
 
 
 @dataclass(frozen=True)
@@ -45,7 +28,9 @@ class SegmentAnalysis:
 
 @dataclass(frozen=True)
 class Decision:
-    allowed: bool
     final_layer: str
-    analyses: tuple[SegmentAnalysis, ...]
     codes: tuple[str, ...] = ()
+
+    @property
+    def allowed(self) -> bool:
+        return not self.codes

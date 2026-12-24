@@ -2,7 +2,6 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Iterable
-from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter
 
@@ -38,7 +37,7 @@ def _network_cause(error: BaseException) -> BaseException:
 
 
 class EntityCatalog:
-    def __init__(self, path: str, *, combo: bool = False):
+    def __init__(self, path: str):
         try:
             raw = Path(path).read_bytes()
             document = yaml.safe_load(raw)
@@ -57,7 +56,7 @@ class EntityCatalog:
         self.names = tuple(self.categories)
         if not self.names:
             raise ConfigurationError("Пустой каталог сущностей")
-        self.policy = ComboPolicy(document) if combo else None
+        self.policy = ComboPolicy(document)
         self.allow_list = document.get("ip_allowlist", [])
         if not isinstance(self.allow_list, list) or not all(isinstance(item, str) for item in self.allow_list):
             raise ConfigurationError("ip_allowlist должен быть списком строк")
@@ -141,17 +140,7 @@ class PresidioClient:
         score = item["score"]
         if type(score) not in (int, float) or not 0 <= score <= 1:
             raise ValueError("Некорректный score")
-        metadata = item.get("recognition_metadata") or {}
-        recognizer = metadata.get("recognizer_name") or entity_type
-        return Finding(
-            entity_type=entity_type,
-            category=self.catalog.categories[entity_type],
-            score=score,
-            recognizer=recognizer,
-            value=segment.text[start:end],
-            start=start,
-            end=end,
-        )
+        return Finding(entity_type, score)
 
 
 def _field_group(segment: Segment) -> str:
@@ -173,29 +162,22 @@ class Cascade:
     def __init__(self, settings: Settings, client: PresidioClient):
         self.settings = settings
         self.client = client
-        self.combo = None
-        if settings.analysis_mode == "combo":
-            if client.catalog.policy is None:
-                raise ConfigurationError("Отсутствует политика combo")
-            self.combo = TDecisionClient(settings, client.catalog.policy)
+        self.combo = TDecisionClient(settings, client.catalog.policy)
         self._rules_slots = asyncio.Semaphore(settings.presidio_rules_concurrency)
 
     async def aclose(self) -> None:
-        await self.client.aclose()
-        if self.combo is not None:
-            await self.combo.aclose()
+        await asyncio.gather(self.client.aclose(), self.combo.aclose())
 
-    async def _analyze_layer(
-        self, url: str, layer: str, segments: Iterable[Segment], request_id: str
+    async def _analyze_rules(
+        self, segments: Iterable[Segment], request_id: str
     ) -> tuple[SegmentAnalysis, ...]:
-        # /analyze receives only the text and layer-wide settings. Keep each occurrence's source and path.
+        layer = "presidio_rules"
         started = perf_counter()
         ordered = tuple(segments)
         unique: dict[str, Segment] = {}
         for segment in ordered:
             unique.setdefault(segment.text, segment)
-        rules = layer == "presidio_rules"
-        workers = min(len(unique), self.settings.presidio_rules_concurrency if rules else 1)
+        workers = min(len(unique), self.settings.presidio_rules_concurrency)
         counts = Counter(_field_group(segment) for segment in ordered)
         logger.info(
             "request_id=%s stage=%s start segments=%d unique=%d workers=%d fields=%s",
@@ -208,8 +190,10 @@ class Cascade:
         async def worker() -> None:
             # Only the bounded set of workers consumes the shared iterator, on one event loop.
             for segment in pending:
-                async with self._rules_slots if rules else nullcontext():
-                    result = await self.client.analyze(url, layer, segment, request_id=request_id)
+                async with self._rules_slots:
+                    result = await self.client.analyze(
+                        self.settings.presidio_rules_url, layer, segment, request_id=request_id,
+                    )
                     findings_by_text[segment.text] = result.findings
 
         try:
@@ -235,26 +219,11 @@ class Cascade:
         return tuple(SegmentAnalysis(layer, segment, findings_by_text[segment.text]) for segment in ordered)
 
     async def analyze(self, segments: tuple[Segment, ...], *, request_id: str = "-") -> Decision:
-        rules = await self._analyze_layer(
-            self.settings.presidio_rules_url, "presidio_rules", (s for s in segments if s.text.strip()), request_id
-        )
-        if any(analysis.score >= self.settings.level_up for analysis in rules):
-            if self.combo is not None:
-                codes = self.combo.policy.mandatory_codes(rules, self.settings.level_up)
-                return Decision(False, "presidio_rules", (), codes)
-            return Decision(False, "presidio_rules", rules)
-
-        candidates = [
-            analysis.segment
-            for analysis in rules
-            if analysis.findings and analysis.score >= self.settings.level_down
-        ]
-        if not candidates:
-            return Decision(True, "presidio_rules", rules)
-
-        if self.combo is not None:
-            return await self.combo.analyze(segments, rules, request_id=request_id)
-
-        llm = await self._analyze_layer(self.settings.presidio_llm_url, "presidio_llm", candidates, request_id)
-        allowed = all(analysis.score < self.settings.level_up for analysis in llm)
-        return Decision(allowed, "presidio_llm", llm)
+        rules = await self._analyze_rules((s for s in segments if s.text.strip()), request_id)
+        maximum = max((result.score for result in rules if result.findings), default=None)
+        if maximum is None or maximum < self.settings.level_down:
+            return Decision("presidio_rules")
+        if maximum >= self.settings.level_up:
+            codes = self.combo.policy.mandatory_codes(rules, self.settings.level_up)
+            return Decision("presidio_rules", codes)
+        return await self.combo.analyze(segments, rules, request_id=request_id)

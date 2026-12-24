@@ -1,13 +1,11 @@
 nameOverride: ""
 replicaCount: 1
 configRevision: "4"
-analysisMode: combo
 image:
   repository: docker.io/deepdeeppink/presidio-analyzer-ext
-  tag: "0.2.1"
+  tag: "0.4.0"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
-existingSecret: guardrails
 ca:
   secretName: ca
   secretKey: ca.crt
@@ -23,18 +21,6 @@ presidioRules:
   # Maximum characters per sequential /v1/pii call and shared context between calls.
   nerChunkSize: 512
   nerChunkOverlap: 128
-  resources:
-    requests:
-      cpu: 250m
-      memory: 512Mi
-    limits:
-      cpu: "2"
-      memory: 2Gi
-presidioLlm:
-  # One Gunicorn process. Concurrent requests share these threads with /health.
-  threads: 4
-  # Allow a slow model call to finish if all threads are busy (10 s probe interval).
-  livenessFailureThreshold: 18
   resources:
     requests:
       cpu: 250m

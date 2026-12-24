@@ -1,6 +1,6 @@
-# Переключение на T-Decision через Bifrost
+# Настройка T-Decision через Bifrost
 
-Версия 0.3.0 добавляет режим `combo` во все три чарта. В этом режиме второй уровень вызывает локальную T-Decision-1-9B-FP8 из оркестратора. Отдельный адаптер, Bifrost, NER и Tika уже должны быть доступны в контуре. Образ первого уровня остаётся `presidio-analyzer-ext:0.2.1`.
+В версии 0.4.0 оркестратор использует только локальную T-Decision-1-9B-FP8 для второго уровня. Один запрос по протоколу `combo` возвращает одну из 16 комбинаций нарушений. Адаптер модели, Bifrost, NER и Tika разворачиваются отдельно.
 
 ## Когда вызывается модель
 
@@ -17,21 +17,16 @@
 ## Подготовка
 
 1. Разрешите виртуальному ключу только внутреннего провайдера `tdecision` и маршрут `POST /openai_passthrough/v1/systemone`. Отключите повторную фильтрацию этого вызова, резервные маршруты и автоматические повторы. Плановые таймауты составляют 30 с у адаптера, 35 с в Bifrost и 40 с у оркестратора.
-2. Добавьте поле `bifrost-vk` в существующий Secret `guardrails` в namespace оркестратора. Сохраните `target-llm-key`, а для отката также `analyzer-llm-key`. Виртуальный ключ должен отличаться от ключа внешней модели. В Git передавайте только имя поля. Для TLS используется прежний Secret `ca` с полем `ca.crt`.
+2. Добавьте поле `bifrost-vk` в существующий Secret `guardrails` в namespace оркестратора. Сохраните `target-llm-key`. Виртуальный ключ должен отличаться от ключа внешней модели. В Git передавайте только имя поля. Для TLS используется прежний Secret `ca` с полем `ca.crt`.
 3. Отключите запись тел, значений детекторов и ключей в журналах и трассировках Bifrost, адаптера и зависимостей. Не помещайте такие данные в идентификатор запроса. Для диагностики достаточно `request_id`, версии политики, статуса, длительности и кодов.
-4. Обеспечьте доступ к образу `deepdeeppink/presidio-orchestrator:0.3.0` на узлах Kubernetes через внутренний реестр или локальный импорт. Образ в Docker Hub рассчитан на Linux amd64. При переносе через файл выполните `docker save -o presidio-orchestrator-0.3.0.tar deepdeeppink/presidio-orchestrator:0.3.0` на машине с образом и `docker load -i presidio-orchestrator-0.3.0.tar` в целевом Docker. Для другого реестра укажите свой `image.repository`. Все три чарта имеют версию `0.3.0`.
+4. Обеспечьте доступ узлов Kubernetes к обоим образам версии `0.4.0`. Для сборки из исходников используйте [команды из README](README.md). Для переноса готовых образов в другой Docker используйте `docker load -i presidio-images-0.4.0.tar`. При работе через внутренний реестр укажите соответствующий `image.repository` в каждом из двух чартов приложений.
 
 ### Пример дополнения к values оркестратора
 
 ```yaml
-analysisMode: combo
-image:
-  tag: "0.3.0"
 existingSecret: guardrails
 bifrost:
   url: http://bifrost.default.svc.cluster.local:8080
-  namespace: default
-  port: 8080
   secretKey: bifrost-vk
   timeout: 40s
 orchestrator:
@@ -39,20 +34,18 @@ orchestrator:
   levelUp: 0.92
 ```
 
-Замените пример адреса на корень внутреннего Bifrost без пути `/v1`. Для NetworkPolicy укажите namespace и порт **Pod** Bifrost. Порт Service в URL может отличаться. Сохраните действующие адреса Tika и целевой модели, параметры NER, TLS и лимиты. Проверьте, что старые переопределения Argo CD не закрепляют предыдущий тег образа.
+Замените пример адреса на корень внутреннего Bifrost без пути `/v1`. Сохраните действующие адреса Tika и целевой модели, параметры NER, TLS и лимиты. Проверьте, что старые переопределения Argo CD не закрепляют предыдущий тег образа.
 
 ## Порядок обновления через Argo CD или Helm
 
-Для новой установки используйте `analysisMode: combo` во всех трёх чартах. Примените `presidio-config`, затем `presidio` и `orchestrator`. Параметры `presidioRules.nerUrl` и `presidioRules.nerModel` обязательны для рабочего первого уровня.
+Используйте три чарта версии `0.4.0`. Уберите из своих values и параметров Argo CD выбор режима анализа, настройки старого второго анализатора и лимит возвращаемых вхождений. Адрес Bifrost вместе с портом задаёт `bifrost.url`. В `bifrost.secretKey` укажите имя поля Secret, сам ключ храните только в Secret.
 
-Для обновления действующей установки сохраните старый анализатор до завершения перехода.
+1. Примените `helm/presidio-config`. При изменении смонтированных через `subPath` файлов обновите `configRevision` в чартах потребителей.
+2. Примените `helm/presidio` с действующими `presidioRules.nerUrl` и `presidioRules.nerModel`. Дождитесь `kubectl -n "$NS" rollout status deployment/presidio`. Проверьте адреса командой `kubectl -n "$NS" get endpointslices -l kubernetes.io/service-name=presidio`.
+3. Обновите `helm/orchestrator` с настройками Bifrost, Tika и целевой модели. Дождитесь `kubectl -n "$NS" rollout status deployment/guardrails-orchestrator`. Выполните проверку второго уровня по инструкции ниже.
+4. После успешного переключения проверьте список устаревших ресурсов приложения. Удалите прежний второй анализатор, его Service, PDB и ConfigMap, если они остались. При переходе с версии 0.3.0 учтите переименование первого уровня из `presidio-rules` в `presidio`. Удаляйте прежний Service только после переключения всех клиентов. Уберите из Secret ключ старой модели, если он больше нигде не используется.
 
-1. Примените новый `helm/presidio-config` с временным `analysisMode: langextract` и действующими параметрами `presidioLlm`. Так обновится каталог `guardrails-entities` с политикой combo и сохранится `presidio-llm-config`. Действующий `helm/presidio` пока оставьте без изменений.
-2. Обновите `helm/orchestrator` с `analysisMode: combo` и значениями для своего Bifrost. Дождитесь `kubectl -n "$NS" rollout status deployment/guardrails-orchestrator`. Проверьте путь к модели командой ниже.
-3. После успешной проверки переведите `helm/presidio` на `analysisMode: combo`, затем примените `helm/presidio-config` с тем же режимом. При синхронизации с удалением устаревших ресурсов проверьте, что удалены Deployment, Service, NetworkPolicy, возможный PDB `presidio-llm` и ConfigMap `presidio-llm-config`.
-4. При дальнейших изменениях каталога повышайте `combo.version` и меняйте `configRevision` у потребителей ConfigMap, чтобы обновились файлы, смонтированные через `subPath`.
-
-Для отката сначала верните `analysisMode: langextract` в `presidio-config` и `presidio` с прежними параметрами модели. После готовности `deployment/presidio-llm` переключите оркестратор на `langextract`. В этом режиме возвращается старый формат ошибок с исходными вхождениями. Автоматического отката при отказе Bifrost нет.
+Чарты временно не создают NetworkPolicy. При обновлении через Argo CD отложите удаление старых ресурсов до готовности новых. Если автоматическое удаление отключено, выберите **Prune** только для устаревших ресурсов этих приложений, включая их прежние сетевые политики. Общие ограничения кластера и namespace остаются в силе. [Удаление устаревших ресурсов в Argo CD](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/#automatic-pruning).
 
 ## Проверка без отправки во внешнюю модель
 

@@ -20,7 +20,7 @@ CATALOG = Path(__file__).resolve().parents[3] / "helm/presidio-config/config/ent
 ENV = {
     "ENTITIES_PATH": str(CATALOG),
     "FILE_SIZE_LIMIT": "1048576",
-    "PRESIDIO_RULES_URL": "http://presidio-rules:3000",
+    "PRESIDIO_RULES_URL": "http://presidio:3000",
     "TIKA_URL": "http://tika:9998",
     "TARGET_LLM_URL": "http://external/v1",
     "TARGET_LLM_KEY": "external-key",
@@ -88,14 +88,13 @@ class ComboContractTest(unittest.TestCase):
 
     def test_configuration_is_explicit_and_fail_closed(self):
         settings = Settings.from_env(ENV)
-        self.assertEqual(settings.analysis_mode, "combo")
         self.assertEqual(settings.tdecision_timeout, 40)
         self.assertNotIn("internal-key", repr(settings))
         self.assertNotIn("external-key", repr(settings))
         for override in (
             {"BIFROST_URL": ""}, {"BIFROST_URL": "http://internal/v1/"},
             {"BIFROST_URL": "http://user:pass@gateway"}, {"BIFROST_URL": "http://internal?x=y"},
-            {"BIFROST_VK": ""}, {"BIFROST_VK": "external-key"}, {"ANALYSIS_MODE": "auto"},
+            {"BIFROST_VK": ""}, {"BIFROST_VK": "external-key"},
             {"TDECISION_TIMEOUT": "0s"},
         ):
             with self.subTest(override=override), self.assertRaises(ConfigurationError):
@@ -124,7 +123,7 @@ class ComboGatewayTest(unittest.TestCase):
 
         async def route(transport, request):
             body = await request.aread()
-            if request.url.host == "presidio-rules":
+            if request.url.host == "presidio":
                 self.assertEqual(request.url.path, "/analyze")
                 text = json.loads(body)["text"]
                 self.rules.append(text)

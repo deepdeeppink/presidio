@@ -9,14 +9,6 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
-{{- define "ai-guardrails.secretEnv" -}}
-- name: TARGET_LLM_KEY
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.existingSecret }}
-      key: target-llm-key
-{{- end -}}
-
 {{- define "ai-guardrails.gunicorn" -}}
 - name: WORKERS
   value: "1"

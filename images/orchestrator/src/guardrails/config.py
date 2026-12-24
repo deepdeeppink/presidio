@@ -56,17 +56,14 @@ class Settings:
     entities_path: str
     level_up: float
     level_down: float
-    error_findings_limit: int
     file_size_limit: int
     session_header: str
     request_id_header: str
     log_level: str
-    analysis_mode: str
     bifrost_url: str
     bifrost_vk: str = field(repr=False)
     tdecision_timeout: float
     presidio_rules_url: str
-    presidio_llm_url: str
     presidio_timeout: float
     presidio_rules_concurrency: int
     presidio_tls_verify: bool
@@ -86,33 +83,23 @@ class Settings:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
         env = os.environ if env is None else env
-        mode = env.get("ANALYSIS_MODE", "combo")
-        if mode not in {"combo", "langextract"}:
-            raise ConfigurationError("ANALYSIS_MODE должен быть combo или langextract")
-        bifrost_url = bifrost_vk = llm_url = ""
-        if mode == "combo":
-            bifrost_url = _url(_required(env, "BIFROST_URL"), "BIFROST_URL")
-            parsed = urlparse(bifrost_url)
-            if (not parsed.hostname or parsed.username is not None or parsed.path or parsed.params
-                    or parsed.query or parsed.fragment or any(c in bifrost_url for c in "?#\\")):
-                raise ConfigurationError("BIFROST_URL должен указывать на корень Bifrost без /v1")
-            bifrost_vk = _required(env, "BIFROST_VK")
-            if bifrost_vk == env.get("TARGET_LLM_KEY", "").strip():
-                raise ConfigurationError("Для T-Decision нужен отдельный виртуальный ключ")
-        else:
-            llm_url = _url(_required(env, "PRESIDIO_LLM_URL"), "PRESIDIO_LLM_URL")
+        bifrost_url = _url(_required(env, "BIFROST_URL"), "BIFROST_URL")
+        parsed = urlparse(bifrost_url)
+        if (not parsed.hostname or parsed.username is not None or parsed.path or parsed.params
+                or parsed.query or parsed.fragment or any(c in bifrost_url for c in "?#\\")):
+            raise ConfigurationError("BIFROST_URL должен указывать на корень Bifrost без /v1")
+        bifrost_vk = _required(env, "BIFROST_VK")
+        if bifrost_vk == env.get("TARGET_LLM_KEY", "").strip():
+            raise ConfigurationError("Для T-Decision нужен отдельный виртуальный ключ")
         try:
             level_up = float(env.get("LEVEL_UP", "0.92"))
             level_down = float(env.get("LEVEL_DOWN", "0.3"))
-            error_findings_limit = int(env.get("ERROR_FINDINGS_LIMIT", "3")) if mode == "langextract" else 3
             file_size_limit = int(_required(env, "FILE_SIZE_LIMIT"))
             rules_concurrency = int(env.get("PRESIDIO_RULES_CONCURRENCY", "1"))
         except ValueError as exc:
             raise ConfigurationError("Числовые настройки имеют неверный формат") from exc
         if not 0 <= level_down < level_up <= 1:
             raise ConfigurationError("Требуется 0 <= LEVEL_DOWN < LEVEL_UP <= 1")
-        if not 1 <= error_findings_limit <= 100:
-            raise ConfigurationError("ERROR_FINDINGS_LIMIT должен быть от 1 до 100")
         if file_size_limit <= 0:
             raise ConfigurationError("FILE_SIZE_LIMIT должен быть положительным")
         if rules_concurrency < 1:
@@ -122,17 +109,14 @@ class Settings:
             entities_path=env.get("ENTITIES_PATH", "/etc/guardrails/entities.yaml"),
             level_up=level_up,
             level_down=level_down,
-            error_findings_limit=error_findings_limit,
             file_size_limit=file_size_limit,
             session_header=env.get("SESSION_HEADER", "X-Session-Id"),
             request_id_header=env.get("REQUEST_ID_HEADER", "X-Request-Id"),
             log_level=env.get("LOG_LEVEL", "INFO").upper(),
             presidio_rules_url=_url(_required(env, "PRESIDIO_RULES_URL"), "PRESIDIO_RULES_URL"),
-            analysis_mode=mode,
             bifrost_url=bifrost_url,
             bifrost_vk=bifrost_vk,
             tdecision_timeout=_duration(env, "TDECISION_TIMEOUT", "40s"),
-            presidio_llm_url=llm_url,
             presidio_timeout=_duration(env, "PRESIDIO_TIMEOUT", "30s"),
             presidio_rules_concurrency=rules_concurrency,
             presidio_tls_verify=_bool(env, "PRESIDIO_TLS_VERIFY", True),
@@ -155,7 +139,6 @@ class Settings:
     def _validate_tls(self) -> None:
         urls = [
             self.presidio_rules_url,
-            self.presidio_llm_url,
             self.bifrost_url,
             self.target_llm_url,
             self.tika_url,

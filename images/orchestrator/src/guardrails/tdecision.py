@@ -147,4 +147,4 @@ class TDecisionClient:
         hints = {self.policy.hints[f.entity_type] for result in rules for f in result.findings}
         message = "\n".join(segment.text for segment in segments)
         codes = await self.check(message, ",".join(sorted(hints)) or "-", request_id=request_id)
-        return Decision(not codes, "tdecision", (), codes)
+        return Decision("tdecision", codes)

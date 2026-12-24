@@ -3,36 +3,26 @@
 {{- if or (not (regexMatch "^[1-9][0-9]*$" $size)) (not (regexMatch "^[1-9][0-9]*$" $overlap)) (ge (int $overlap) (int $size)) -}}
   {{- fail "presidioRules requires positive integers with nerChunkOverlap < nerChunkSize" -}}
 {{- end -}}
-{{- if not (has .Values.analysisMode (list "combo" "langextract")) -}}
-  {{- fail "analysisMode must be combo or langextract" -}}
+{{- $threads := .Values.presidioRules.threads | toString -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $threads)) (lt (int $threads) 2) -}}
+  {{- fail "presidioRules.threads must be an integer >= 2 so /health can run during /analyze" -}}
 {{- end -}}
-{{- $analyzers := list "presidioRules" -}}
-{{- if eq .Values.analysisMode "langextract" -}}
-  {{- $analyzers = append $analyzers "presidioLlm" -}}
-{{- end -}}
-{{- range $name := $analyzers -}}
-  {{- $settings := index $.Values $name -}}
-  {{- $threads := $settings.threads | toString -}}
-  {{- if or (not (regexMatch "^[1-9][0-9]*$" $threads)) (lt (int $threads) 2) -}}
-    {{- fail (printf "%s.threads must be an integer >= 2 so /health can run during /analyze" $name) -}}
-  {{- end -}}
-  {{- if not (regexMatch "^[1-9][0-9]*$" ($settings.livenessFailureThreshold | toString)) -}}
-    {{- fail (printf "%s.livenessFailureThreshold must be a positive integer" $name) -}}
-  {{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (.Values.presidioRules.livenessFailureThreshold | toString)) -}}
+  {{- fail "presidioRules.livenessFailureThreshold must be a positive integer" -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: presidio-rules
+  name: presidio
   labels:
     {{- include "ai-guardrails.labels" . | nindent 4 }}
-    app.kubernetes.io/component: presidio-rules
+    app.kubernetes.io/component: presidio
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "ai-guardrails.name" . }}
-      app.kubernetes.io/component: presidio-rules
+      app.kubernetes.io/component: presidio
   template:
     metadata:
       annotations:
@@ -40,13 +30,13 @@ spec:
 
       labels:
         {{- include "ai-guardrails.labels" . | nindent 8 }}
-        app.kubernetes.io/component: presidio-rules
+        app.kubernetes.io/component: presidio
     spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
       containers:
-        - name: presidio-rules
+        - name: presidio
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           ports:
@@ -109,93 +99,10 @@ spec:
             name: guardrails-entities
         - name: config
           configMap:
-            name: presidio-rules-config
+            name: presidio-config
         - name: ca
           secret:
             secretName: {{ .Values.ca.secretName }}
             items:
               - key: {{ .Values.ca.secretKey }}
                 path: ca.crt
-{{- if eq .Values.analysisMode "langextract" }}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: presidio-llm
-  labels:
-    {{- include "ai-guardrails.labels" . | nindent 4 }}
-    app.kubernetes.io/component: presidio-llm
-spec:
-  replicas: {{ .Values.replicaCount }}
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: {{ include "ai-guardrails.name" . }}
-      app.kubernetes.io/component: presidio-llm
-  template:
-    metadata:
-      annotations:
-        config/revision: {{ .Values.configRevision | quote }}
-
-      labels:
-        {{- include "ai-guardrails.labels" . | nindent 8 }}
-        app.kubernetes.io/component: presidio-llm
-    spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-      containers:
-        - name: presidio-llm
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.imagePullPolicy }}
-          ports:
-            - name: http
-              containerPort: 3000
-          env:
-            - name: PORT
-              value: "3000"
-            {{- include "ai-guardrails.gunicorn" .Values.presidioLlm | nindent 12 }}
-            - name: ANALYZER_CONF_FILE
-              value: /etc/presidio/analyzer.yaml
-            - name: NLP_CONF_FILE
-              value: /etc/presidio/nlp.yaml
-            - name: RECOGNIZER_REGISTRY_CONF_FILE
-              value: /etc/presidio/llm-registry.yaml
-            - name: ENTITIES_PATH
-              value: /etc/presidio/entities.yaml
-            - name: SSL_CERT_FILE
-              value: {{ .Values.ca.bundlePath | quote }}
-            - name: REQUESTS_CA_BUNDLE
-              value: {{ .Values.ca.bundlePath | quote }}
-            - name: LANGEXTRACT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.existingSecret }}
-                  key: analyzer-llm-key
-          {{- include "ai-guardrails.probes" .Values.presidioLlm | nindent 10 }}
-          resources:
-            {{- toYaml .Values.presidioLlm.resources | nindent 12 }}
-          volumeMounts:
-            - name: config
-              mountPath: /etc/presidio
-              readOnly: true
-            - name: ca
-              mountPath: /etc/guardrails/ca
-              readOnly: true
-      volumes:
-        - name: config
-          projected:
-            sources:
-              - configMap:
-                  name: presidio-llm-config
-              - configMap:
-                  name: guardrails-entities
-                  items:
-                    - key: entities.yaml
-                      path: entities.yaml
-        - name: ca
-          secret:
-            secretName: {{ .Values.ca.secretName }}
-            items:
-              - key: {{ .Values.ca.secretKey }}
-                path: ca.crt
-{{- end }}

@@ -17,7 +17,6 @@ from .errors import (
     AnalyzerUnavailable,
     GuardrailsError,
     PolicyViolation,
-    SensitiveDataDetected,
     UpstreamTimeout,
 )
 from .metrics import REQUESTS
@@ -52,7 +51,7 @@ def _error_response(
         }
     else:
         document = {"error": {"message": error.message, "type": error.error_type, "code": error.error_type}}
-    if isinstance(error, (PolicyViolation, SensitiveDataDetected)):
+    if isinstance(error, PolicyViolation):
         document["error"].update(error.details)
     return JSONResponse(document, status_code=error.status_code)
 
@@ -60,12 +59,10 @@ def _error_response(
 def create_app() -> FastAPI:
     settings = Settings.from_env()
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    combo = settings.analysis_mode == "combo"
-    if combo:
-        # Default access/debug records may contain URLs, headers and multipart data.
-        for name in ("httpx", "httpcore", "python_multipart", "multipart"):
-            logging.getLogger(name).setLevel(logging.ERROR)
-    catalog = EntityCatalog(settings.entities_path, combo=combo)
+    # Default access/debug records may contain URLs, headers and multipart data.
+    for name in ("httpx", "httpcore", "python_multipart", "multipart"):
+        logging.getLogger(name).setLevel(logging.ERROR)
+    catalog = EntityCatalog(settings.entities_path)
     extractor = ContentExtractor(settings, TikaClient(settings))
     presidio = PresidioClient(settings, catalog)
     cascade = Cascade(settings, presidio)
@@ -104,7 +101,7 @@ def create_app() -> FastAPI:
             request_id = uuid.uuid4().hex
         started = perf_counter()
         stage = "request"
-        version = catalog.policy.version if catalog.policy else "langextract"
+        version = catalog.policy.version
         try:
             raw_body = await request.body()
             async with asyncio.timeout(settings.response_start_timeout):
@@ -113,17 +110,13 @@ def create_app() -> FastAPI:
                 segments = await extractor.extract(request, raw_body)
                 stage = "presidio"
                 decision = await cascade.analyze(segments, request_id=request_id)
-                if catalog.policy:
-                    logger.info(
-                        "request_id=%s stage=decision layer=%s rules=%s status=%s elapsed=%.3fs codes=%s",
-                        request_id, decision.final_layer, version, "allowed" if decision.allowed else "blocked",
-                        perf_counter() - started, ",".join(decision.codes) or "-",
-                    )
+                logger.info(
+                    "request_id=%s stage=decision layer=%s rules=%s status=%s elapsed=%.3fs codes=%s",
+                    request_id, decision.final_layer, version, "allowed" if decision.allowed else "blocked",
+                    perf_counter() - started, ",".join(decision.codes) or "-",
+                )
                 if not decision.allowed:
-                    if catalog.policy:
-                        error = PolicyViolation(decision.codes, catalog.policy.reasons)
-                    else:
-                        error = SensitiveDataDetected(decision, settings.level_up, settings.error_findings_limit)
+                    error = PolicyViolation(decision.codes, catalog.policy.reasons)
                     REQUESTS.labels(outcome="blocked").inc()
                     return _error_response(request, error, request_id)
                 stage = "target_llm"
@@ -143,7 +136,7 @@ def create_app() -> FastAPI:
                 request_id, stage, perf_counter() - started, error.error_type, error.status_code, version,
             )
             REQUESTS.labels(outcome=error.error_type).inc()
-            if combo and stage != "target_llm":
+            if stage != "target_llm":
                 error.message = CHECK_FAILED
             return _error_response(request, error, request_id)
         except Exception as exc:

@@ -14,9 +14,7 @@ from guardrails.tdecision import TDecisionClient
 
 async def main():
     settings = Settings.from_env()
-    if settings.analysis_mode != "combo":
-        raise SystemExit("Expected ANALYSIS_MODE=combo")
-    policy = EntityCatalog(settings.entities_path, combo=True).policy
+    policy = EntityCatalog(settings.entities_path).policy
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     logging.getLogger("guardrails.tdecision").setLevel(logging.INFO)
     client = TDecisionClient(settings, policy)

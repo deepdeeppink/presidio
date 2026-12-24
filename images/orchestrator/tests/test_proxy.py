@@ -70,9 +70,9 @@ class ProxyTest(unittest.TestCase):
         self.path = "/v1/chat/completions"
 
     def client(self, deadline="10s", concurrency=2):
-        env = dict.fromkeys(("PRESIDIO_RULES_URL", "PRESIDIO_LLM_URL", "TIKA_URL"), "http://localhost")
+        env = dict.fromkeys(("PRESIDIO_RULES_URL", "BIFROST_URL", "TIKA_URL"), "http://localhost")
         env.update(
-            ANALYSIS_MODE="langextract",
+            BIFROST_VK="internal-test",
             TARGET_LLM_URL=f"http://127.0.0.1:{self.server.server_port}/v1",
             TARGET_LLM_KEY="private-key", FILE_SIZE_LIMIT="1000",
             TARGET_LLM_READ_TIMEOUT="250ms", RESPONSE_START_TIMEOUT=deadline,
@@ -196,7 +196,8 @@ class ProxyTest(unittest.TestCase):
         response = client.post("/v1/responses", json={"input": ["one", "two", "three"]}, headers=self.headers)
         self.assertEqual(stopped, ["/input/1"])
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()["error"]["message"], "test failure")
+        self.assertNotIn("test failure", response.text)
+        self.assertIn("Не удалось завершить проверку", response.json()["error"]["message"])
         self.assertEqual(self.server.requests, [])
 
     def test_parallel_rules_restore_order_and_check_duplicates_once(self):
@@ -212,9 +213,14 @@ class ProxyTest(unittest.TestCase):
                 await second.wait()
             else:
                 second.set()
-            finding = Finding("PERSON", "PERSONAL_DATA", .99, "test", segment.text, 0, len(segment.text))
+            finding = Finding("PERSON", .5)
             return SegmentAnalysis(layer, segment, (finding,))
 
+        async def check(message, hints, *, request_id):
+            self.assertEqual(message, "first\nsecond\nfirst")
+            return ("P1",)
+
+        client.app.state.cascade.combo.check = check
         client.app.state.cascade.client.analyze = detect
         with self.assertLogs("guardrails.presidio") as captured:
             response = client.post(self.path, json={"input": ["first", "second", "first"], "private-key": "x"},
@@ -222,8 +228,8 @@ class ProxyTest(unittest.TestCase):
         self.assertCountEqual(calls, ["first", "second"])
         self.assertEqual(response.status_code, 400)
         error = response.json()["error"]
-        self.assertEqual(error["findings_total"], 3)
-        self.assertEqual([f["path"] for f in error["findings"]], ["/input/0", "/input/1", "/input/2"])
+        self.assertEqual(error["codes"], ["P1"])
+        self.assertNotIn("findings", error)
         self.assertIn("segments=3 unique=2 workers=2 fields=input=3", captured.output[0])
         self.assertNotIn("private-key", "\n".join(captured.output))
         self.assertEqual(self.server.requests, [])
@@ -232,14 +238,15 @@ class ProxyTest(unittest.TestCase):
         from guardrails.models import Segment
 
         cascade = self.client().app.state.cascade
-        active = peak = 0
+        active = peak = completed = 0
 
         async def analyze(url, layer, segment, *, request_id):
-            nonlocal active, peak
+            nonlocal active, peak, completed
             active += 1
             peak = max(active, peak)
             await asyncio.sleep(.01)
             active -= 1
+            completed += 1
             return SegmentAnalysis(layer, segment, ())
 
         async def concurrent_requests():
@@ -249,4 +256,5 @@ class ProxyTest(unittest.TestCase):
 
         decisions = asyncio.run(concurrent_requests())
         self.assertEqual(peak, 2)
-        self.assertTrue(all(d.allowed and len(d.analyses) == 8 for d in decisions))
+        self.assertEqual(completed, 24)
+        self.assertTrue(all(d.allowed for d in decisions))
