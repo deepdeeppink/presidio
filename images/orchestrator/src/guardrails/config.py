@@ -10,6 +10,7 @@ from .errors import ConfigurationError
 
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)(ms|s|m)$")
+MAX_BODY_BYTES = 262_144
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -64,6 +65,7 @@ class Settings:
     bifrost_url: str
     bifrost_vk: str = field(repr=False)
     tdecision_timeout: float
+    tdecision_chunk_bytes: int
     presidio_rules_url: str
     presidio_timeout: float
     presidio_rules_concurrency: int
@@ -96,6 +98,7 @@ class Settings:
             level_up = float(env.get("LEVEL_UP", "0.92"))
             level_down = float(env.get("LEVEL_DOWN", "0.3"))
             error_findings_limit = int(env.get("ERROR_FINDINGS_LIMIT", "3"))
+            chunk_bytes = int(env.get("TDECISION_CHUNK_BYTES", "7168"))
             file_size_limit = int(_required(env, "FILE_SIZE_LIMIT"))
             rules_concurrency = int(env.get("PRESIDIO_RULES_CONCURRENCY", "1"))
         except ValueError as exc:
@@ -104,6 +107,8 @@ class Settings:
             raise ConfigurationError("Требуется 0 <= LEVEL_DOWN < LEVEL_UP <= 1")
         if not 0 <= error_findings_limit <= 3:
             raise ConfigurationError("ERROR_FINDINGS_LIMIT должен быть от 0 до 3")
+        if not 4096 <= chunk_bytes <= MAX_BODY_BYTES:
+            raise ConfigurationError("TDECISION_CHUNK_BYTES должен быть от 4096 до 262144")
         if file_size_limit <= 0:
             raise ConfigurationError("FILE_SIZE_LIMIT должен быть положительным")
         if rules_concurrency < 1:
@@ -122,6 +127,7 @@ class Settings:
             bifrost_url=bifrost_url,
             bifrost_vk=bifrost_vk,
             tdecision_timeout=_duration(env, "TDECISION_TIMEOUT", "40s"),
+            tdecision_chunk_bytes=chunk_bytes,
             presidio_timeout=_duration(env, "PRESIDIO_TIMEOUT", "30s"),
             presidio_rules_concurrency=rules_concurrency,
             presidio_tls_verify=_bool(env, "PRESIDIO_TLS_VERIFY", True),

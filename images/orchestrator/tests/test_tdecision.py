@@ -11,9 +11,9 @@ import httpx
 import yaml
 from fastapi.testclient import TestClient
 
-from guardrails.config import Settings
+from guardrails.config import MAX_BODY_BYTES, Settings
 from guardrails.errors import ConfigurationError
-from guardrails.tdecision import ComboPolicy, CRITERIA, MAX_BODY_BYTES, decode, encode
+from guardrails.tdecision import CHUNK_OVERLAP, ComboPolicy, CRITERIA, decode, encode
 
 
 CATALOG = Path(__file__).resolve().parents[3] / "helm/presidio-config/config/entities.yaml"
@@ -89,6 +89,7 @@ class ComboContractTest(unittest.TestCase):
     def test_configuration_is_explicit_and_fail_closed(self):
         settings = Settings.from_env(ENV)
         self.assertEqual(settings.tdecision_timeout, 40)
+        self.assertEqual(settings.tdecision_chunk_bytes, 7168)
         self.assertEqual(settings.error_findings_limit, 3)
         self.assertNotIn("internal-key", repr(settings))
         self.assertNotIn("external-key", repr(settings))
@@ -97,6 +98,8 @@ class ComboContractTest(unittest.TestCase):
             {"BIFROST_URL": "http://user:pass@gateway"}, {"BIFROST_URL": "http://internal?x=y"},
             {"BIFROST_VK": ""}, {"BIFROST_VK": "external-key"},
             {"TDECISION_TIMEOUT": "0s"},
+            {"TDECISION_CHUNK_BYTES": "4095"}, {"TDECISION_CHUNK_BYTES": "262145"},
+            {"TDECISION_CHUNK_BYTES": "1.5"},
             {"ERROR_FINDINGS_LIMIT": "-1"}, {"ERROR_FINDINGS_LIMIT": "4"},
             {"ERROR_FINDINGS_LIMIT": "1.5"},
         ):
@@ -391,7 +394,9 @@ class ComboGatewayTest(unittest.TestCase):
         self.assertEqual(request.headers["X-Request-Id"], "file-check")
         log = "\n".join(logs.output)
         self.assertIn("stage=tdecision rules=combo-v2 status=502", log)
-        self.assertIn(f"message_chars={len('private text') + 1 + len(tool_text)}", log)
+        first_part = json.loads(json.loads(request.content)["state"])["message"]
+        self.assertTrue(("private text\n" + tool_text).startswith(first_part))
+        self.assertIn(f"chunk=1 message_chars={len(first_part)}", log)
         self.assertIn(f"body_bytes={len(request.content)}", log)
         self.assertIn("request_id=file-check stage=tdecision", logs.output[-1])
         self.assertIn("error=analyzer_unavailable status=503", logs.output[-1])
@@ -415,11 +420,78 @@ class ComboGatewayTest(unittest.TestCase):
         oversize = exact + "я"
         self.assertEqual(self.client.post("/v1/responses", json={"input": oversize}).status_code, 200)
         self.findings.update({exact: [("PASSWORD", .3)], oversize: [("PASSWORD", .3)]})
-        self.assertEqual(self.client.post("/v1/responses", json={"input": exact}).status_code, 200)
-        self.assertEqual(self.client.post("/v1/responses", json={"input": oversize}).status_code, 503)
-        self.assertEqual(len(self.decisions), 1)
+        settings = replace(self.combo.settings, tdecision_chunk_bytes=MAX_BODY_BYTES)
+        with patch.object(self.combo, "settings", settings):
+            self.assertEqual(self.client.post("/v1/responses", json={"input": exact}).status_code, 200)
+            self.assertEqual(self.client.post("/v1/responses", json={"input": oversize}).status_code, 200)
+        self.assertEqual(len(self.decisions), 3)
         self.assertEqual(len(self.decisions[0].content), MAX_BODY_BYTES)
-        self.assertEqual(len(self.targets), 2)
+        self.assertEqual(len(self.decisions[1].content), MAX_BODY_BYTES)
+        tail = json.loads(json.loads(self.decisions[2].content)["state"])["message"]
+        self.assertEqual(tail, oversize[-CHUNK_OVERLAP - 1:])
+        self.assertEqual(len(self.targets), 3)
+
+    def test_long_tool_result_is_fully_checked_before_forwarding_original(self):
+        tool_text = ('раз два три "четыре" \\😀\n' * 1500)[:31817]
+        body = {"messages": [*BODY["messages"], {"role": "tool", "content": tool_text}]}
+        original = json.dumps(body, ensure_ascii=False, indent=2).encode()
+        with self.assertLogs("guardrails.tdecision") as logs:
+            response = self.client.post(ENDPOINT, content=original, headers={"Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(self.targets), 1)
+        self.assertEqual(self.targets[0].content, original)
+        self.assertGreater(len(self.decisions), 1)
+        self.assertEqual(len(self.decisions), len(logs.output))
+        combined = ""
+        for index, request in enumerate(self.decisions, 1):
+            self.assertLessEqual(len(request.content), self.combo.settings.tdecision_chunk_bytes)
+            state = json.loads(json.loads(request.content)["state"])
+            self.assertEqual(state["detector_hints"], "PASSWORD")
+            part = state["message"]
+            if index > 1:
+                self.assertEqual(combined[-CHUNK_OVERLAP:], part[:CHUNK_OVERLAP])
+                part = part[CHUNK_OVERLAP:]
+            combined += part
+            self.assertIn(f"chunk={index} ", logs.output[index - 1])
+        self.assertEqual(combined, "private text\n" + tool_text)
+        self.assertNotIn("четыре", "\n".join(logs.output))
+
+    def test_chunk_decisions_are_combined_and_late_errors_fail_closed(self):
+        text = "a" * 14000
+        self.findings[text] = [("PASSWORD", .3)]
+        for last, expected in ((httpx.Response(200, json=answer("C12")), 400),
+                               (httpx.Response(502, text="private"), 503)):
+            replies = iter([httpx.Response(200, json=answer("C5")), httpx.Response(200, json=answer("C0")), last])
+
+            async def post(*args, **kwargs):
+                return next(replies)
+
+            with patch.object(self.combo._client, "post", post):
+                response = self.client.post("/v1/responses", json={"input": text})
+            self.assertEqual(response.status_code, expected)
+            self.assertFalse(self.targets)
+            if expected == 400:
+                self.assertEqual(response.json()["error"]["codes"], ["P1", "T1", "T2"])
+            else:
+                self.assertNotIn("private", response.text)
+
+        self.reply = httpx.Response(502, text="private")
+        self.assertEqual(self.client.post("/v1/responses", json={"input": text}).status_code, 503)
+        self.assertEqual(len(self.decisions), 1)
+
+    def test_chunks_share_one_deadline(self):
+        text = "a" * 14000
+        self.findings[text] = [("PERSON", .7)]
+
+        async def post(*args, **kwargs):
+            await asyncio.sleep(.04)
+            return httpx.Response(200, json=answer("C0"))
+
+        settings = replace(self.combo.settings, tdecision_timeout=.07)
+        with patch.object(self.combo, "settings", settings), patch.object(self.combo._client, "post", post):
+            response = self.client.post("/v1/responses", json={"input": text})
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(self.targets)
 
     def test_each_multipart_submission_is_checked_again(self):
         for content in [b"first", b"second"]:

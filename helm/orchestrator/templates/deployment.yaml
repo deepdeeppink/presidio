@@ -56,6 +56,12 @@ spec:
                   key: {{ required "bifrost.secretKey is required" .Values.bifrost.secretKey | quote }}
             - name: TDECISION_TIMEOUT
               value: {{ .Values.bifrost.timeout | quote }}
+            {{- $chunkBytes := .Values.bifrost.chunkBytes | toString }}
+            {{- if or (not (regexMatch "^[1-9][0-9]*$" $chunkBytes)) (lt (int $chunkBytes) 4096) (gt (int $chunkBytes) 262144) }}
+              {{- fail "bifrost.chunkBytes must be an integer from 4096 to 262144" }}
+            {{- end }}
+            - name: TDECISION_CHUNK_BYTES
+              value: {{ $chunkBytes | quote }}
             - name: FILE_SIZE_LIMIT
               {{- $limit := .Values.orchestrator.fileSizeLimit | float64 }}
               {{- if or (lt $limit 1.0) (ne $limit (float64 (int64 $limit))) }}

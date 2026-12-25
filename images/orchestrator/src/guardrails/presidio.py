@@ -243,7 +243,7 @@ class Cascade:
     def _explain_block(
         self, layer: str, codes: tuple[str, ...], rules: tuple[SegmentAnalysis, ...],
     ) -> Decision:
-        # T-Decision classifies the entire request. Only Presidio supplies actual spans.
+        # T-Decision returns category codes. Only Presidio supplies actual spans.
         possible = layer == "tdecision"
         reported = []
         total = 0

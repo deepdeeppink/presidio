@@ -3,7 +3,7 @@ replicaCount: 1
 configRevision: "6"
 image:
   repository: docker.io/deepdeeppink/presidio-orchestrator
-  tag: "0.4.3"
+  tag: "0.4.4"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: guardrails
@@ -11,6 +11,8 @@ bifrost:
   url: http://bifrost.default.svc.cluster.local:8080
   secretKey: bifrost-vk
   timeout: 40s
+  # Maximum encoded combo body in UTF-8 bytes, including instructions and hints.
+  chunkBytes: 7168
 ca:
   secretName: ca
   secretKey: ca.crt

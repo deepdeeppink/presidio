@@ -68,13 +68,15 @@ class ComboChartsTest(unittest.TestCase):
         env = {item["name"]: item for item in container["env"]}
         self.assertEqual(env["LEVEL_DOWN"]["value"], "0.25")
         self.assertEqual(env["TDECISION_TIMEOUT"]["value"], "40s")
+        self.assertEqual(env["TDECISION_CHUNK_BYTES"]["value"], "7168")
         self.assertEqual(env["BIFROST_URL"]["value"], "http://bifrost.internal:9090")
         self.assertEqual(env["BIFROST_VK"]["valueFrom"]["secretKeyRef"], {"name": "gateway", "key": "bifrost-vk"})
         self.assertEqual(env["TARGET_LLM_KEY"]["valueFrom"]["secretKeyRef"], {"name": "gateway", "key": "target-llm-key"})
         self.assertEqual({name for name, item in env.items() if "valueFrom" in item}, {"TARGET_LLM_KEY", "BIFROST_VK"})
 
     def test_bifrost_requires_root_url_and_key_reference(self):
-        for value in ("bifrost.url=http://bifrost/v1", "bifrost.secretKey="):
+        for value in ("bifrost.url=http://bifrost/v1", "bifrost.secretKey=",
+                      "bifrost.chunkBytes=4095", "bifrost.chunkBytes=262145", "bifrost.chunkBytes=1.5"):
             with self.subTest(value=value):
                 self.assertNotEqual(render("orchestrator", value).returncode, 0)
 

@@ -3,6 +3,8 @@ import json
 import logging
 import math
 import re
+from bisect import bisect_right
+from collections.abc import Iterator
 from time import perf_counter
 
 import httpx
@@ -16,7 +18,7 @@ from .net import strict_json
 
 logger = logging.getLogger(__name__)
 PATH = "/openai_passthrough/v1/systemone"
-MAX_BODY_BYTES = 262_144
+CHUNK_OVERLAP = 256
 RULES = ("P1", "B1", "T1", "T2")
 CODES = {
     f"C{i}": tuple(code for bit, code in enumerate(RULES) if i & (1 << bit))
@@ -75,6 +77,30 @@ def encode(message: str, hints: str, instructions: str) -> bytes:
     return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def chunks(message: str, hints: str, instructions: str, limit: int) -> Iterator[str]:
+    # Measure the actual double-encoded JSON. Each additional character increases its size.
+    start = 0
+    while True:
+        end = min(start + limit, len(message))
+        if len(encode(message[start:end], hints, instructions)) <= limit:
+            yield message[start:end]
+            return
+
+        def body_size(length: int) -> int:
+            return len(encode(message[start:start + length], hints, instructions))
+
+        length = bisect_right(range(1, end - start + 1), limit, key=body_size)
+        if length <= CHUNK_OVERLAP:
+            raise TDecisionUnavailable("Недостаточно места для фрагмента T-Decision")
+        end = start + length
+        # Prefer a nearby line break without sacrificing the overlap or forward progress.
+        boundary = message.rfind("\n", max(start + CHUNK_OVERLAP, end - 128), end)
+        if boundary >= 0:
+            end = boundary + 1
+        yield message[start:end]
+        start = end - CHUNK_OVERLAP
+
+
 def decode(document: object) -> tuple[str, ...]:
     answers = document.get("answers") if isinstance(document, dict) else None
     if not isinstance(answers, dict) or set(answers) != {"rules"}:
@@ -111,28 +137,34 @@ class TDecisionClient:
         await self._client.aclose()
 
     async def check(self, message: str, hints: str, *, request_id: str) -> tuple[str, ...]:
+        findings = set()
+        try:
+            # One deadline covers the entire decision, including connection pool waits.
+            async with asyncio.timeout(self.settings.tdecision_timeout):
+                parts = chunks(message, hints, self.policy.instructions, self.settings.tdecision_chunk_bytes)
+                for index, part in enumerate(parts, 1):
+                    codes = await self._check_chunk(part, hints, request_id, index)
+                    findings.update(codes)
+        except TimeoutError as exc:
+            raise TDecisionUnavailable("Истекло время проверки T-Decision") from exc
+        return tuple(code for code in RULES if code in findings)
+
+    async def _check_chunk(self, message: str, hints: str, request_id: str, index: int) -> tuple[str, ...]:
         started = perf_counter()
         status = "-"
         outcome = "error"
-        body = None
+        body = encode(message, hints, self.policy.instructions)
         try:
-            # A character needs at least one byte. Skip large intermediate JSON allocations.
-            body = encode(message, hints, self.policy.instructions) if len(message) <= MAX_BODY_BYTES else None
-            if body is None or len(body) > MAX_BODY_BYTES:
-                status = "body_too_large"
-                raise TDecisionUnavailable("Превышен размер запроса T-Decision")
-            # Pool wait, connection, upload and response share one deadline. No retries.
-            async with asyncio.timeout(self.settings.tdecision_timeout):
-                response = await self._client.post(
-                    self.settings.bifrost_url + PATH,
-                    content=body,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Request-Id": request_id,
-                        "x-model-provider": "tdecision",
-                        "x-bf-vk": self.settings.bifrost_vk,
-                    },
-                )
+            response = await self._client.post(
+                self.settings.bifrost_url + PATH,
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Request-Id": request_id,
+                    "x-model-provider": "tdecision",
+                    "x-bf-vk": self.settings.bifrost_vk,
+                },
+            )
             status = response.status_code
             if status != 200:
                 raise TDecisionUnavailable("Ошибка HTTP T-Decision")
@@ -148,9 +180,9 @@ class TDecisionClient:
             logger.log(
                 logging.INFO if outcome == "ok" else logging.WARNING,
                 "request_id=%s stage=tdecision rules=%s status=%s outcome=%s elapsed=%.3fs "
-                "message_chars=%d body_bytes=%s",
+                "chunk=%d message_chars=%d body_bytes=%d",
                 request_id, self.policy.version, status, outcome, elapsed,
-                len(message), len(body) if body is not None else "-",
+                index, len(message), len(body),
             )
 
     async def analyze(
