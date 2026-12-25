@@ -59,6 +59,19 @@ class RemoteNerTest(unittest.TestCase):
                 result, = engine.analyze(text=text, language="ru", entities=["PERSON"])
                 self.assertEqual((text[result.start:result.end], result.score), (span, .45))
 
+    def test_passport_rule_ignores_only_numeric_json_timestamps(self):
+        engine = AnalyzerEngineProvider(
+            CONFIG / "analyzer.yaml", CONFIG / "nlp.yaml", CONFIG / "rules-registry.yaml"
+        ).create_engine()
+        self.urlopen.side_effect = lambda *args, **kwargs: response({})
+        text = '{"updated_at":1798116432, "created_at" : 1798116428}'
+        self.assertEqual(engine.analyze(text=text, language="ru", entities=["RU_PASSPORT"]), [])
+        for value in ("1234567890", "1234-567890", "1234 567890"):
+            with self.subTest(value=value):
+                text = '{"created_at":1798116428,"passport":"' + value + '"}'
+                result, = engine.analyze(text=text, language="ru", entities=["RU_PASSPORT"])
+                self.assertEqual((text[result.start:result.end], result.score), (value, .70))
+
     def test_internal_url_matches_uralsib_in_host_only(self):
         engine = AnalyzerEngineProvider(
             CONFIG / "analyzer.yaml", CONFIG / "nlp.yaml", CONFIG / "rules-registry.yaml"

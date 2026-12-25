@@ -17,6 +17,7 @@ from .errors import (
     AnalyzerUnavailable,
     GuardrailsError,
     PolicyViolation,
+    TDecisionUnavailable,
     UpstreamTimeout,
 )
 from .metrics import REQUESTS
@@ -132,6 +133,8 @@ def create_app() -> FastAPI:
                 )
             else:
                 error = exc
+            if isinstance(error, TDecisionUnavailable):
+                stage = "tdecision"
             logger.warning(
                 "request_id=%s stage=%s elapsed=%.3fs error=%s status=%d rules=%s codes=-",
                 request_id, stage, perf_counter() - started, error.error_type, error.status_code, version,

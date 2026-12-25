@@ -25,6 +25,10 @@ class AnalyzerUnavailable(GuardrailsError):
     error_type = "analyzer_unavailable"
 
 
+class TDecisionUnavailable(AnalyzerUnavailable):
+    pass
+
+
 class ContentAnalysisError(GuardrailsError):
     status_code = 422
     error_type = "content_analysis_failed"

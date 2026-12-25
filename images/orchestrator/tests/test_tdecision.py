@@ -374,6 +374,30 @@ class ComboGatewayTest(unittest.TestCase):
                 self.assertEqual(len(self.decisions), 1)
                 self.assertFalse(self.targets)
 
+    def test_bifrost_502_identifies_failed_stage_without_logging_tool_content(self):
+        self.reply = httpx.Response(502, text="private upstream error")
+        tool_text = "данные файла" * 250
+        body = {"messages": [
+            {"role": "user", "content": "private text"},
+            {"role": "tool", "content": tool_text},
+        ]}
+        with self.assertLogs("guardrails", level="INFO") as logs:
+            response = self.client.post(ENDPOINT, json=body, headers={"X-Request-Id": "file-check"})
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "analyzer_unavailable")
+        self.assertFalse(self.targets)
+        request, = self.decisions
+        self.assertEqual(request.headers["X-Request-Id"], "file-check")
+        log = "\n".join(logs.output)
+        self.assertIn("stage=tdecision rules=combo-v2 status=502", log)
+        self.assertIn(f"message_chars={len('private text') + 1 + len(tool_text)}", log)
+        self.assertIn(f"body_bytes={len(request.content)}", log)
+        self.assertIn("request_id=file-check stage=tdecision", logs.output[-1])
+        self.assertIn("error=analyzer_unavailable status=503", logs.output[-1])
+        for secret in ("private", "данные файла", "internal-key"):
+            self.assertNotIn(secret, log + response.text)
+
     def test_incomplete_c0_and_timeout(self):
         bad = answer("C0")
         del bad["answers"]["rules"]["probabilities"]["C1"]

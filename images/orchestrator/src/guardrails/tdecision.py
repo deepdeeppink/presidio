@@ -8,7 +8,7 @@ from time import perf_counter
 import httpx
 
 from .config import Settings
-from .errors import AnalyzerUnavailable, ConfigurationError
+from .errors import ConfigurationError, TDecisionUnavailable
 from .metrics import ANALYSIS_DURATION
 from .models import Finding, Segment, SegmentAnalysis
 from .net import strict_json
@@ -114,12 +114,13 @@ class TDecisionClient:
         started = perf_counter()
         status = "-"
         outcome = "error"
+        body = None
         try:
             # A character needs at least one byte. Skip large intermediate JSON allocations.
             body = encode(message, hints, self.policy.instructions) if len(message) <= MAX_BODY_BYTES else None
             if body is None or len(body) > MAX_BODY_BYTES:
                 status = "body_too_large"
-                raise AnalyzerUnavailable("Превышен размер запроса T-Decision")
+                raise TDecisionUnavailable("Превышен размер запроса T-Decision")
             # Pool wait, connection, upload and response share one deadline. No retries.
             async with asyncio.timeout(self.settings.tdecision_timeout):
                 response = await self._client.post(
@@ -127,26 +128,29 @@ class TDecisionClient:
                     content=body,
                     headers={
                         "Content-Type": "application/json",
+                        "X-Request-Id": request_id,
                         "x-model-provider": "tdecision",
                         "x-bf-vk": self.settings.bifrost_vk,
                     },
                 )
             status = response.status_code
             if status != 200:
-                raise AnalyzerUnavailable("Ошибка HTTP T-Decision")
+                raise TDecisionUnavailable("Ошибка HTTP T-Decision")
             result = decode(strict_json(response.content))
             outcome = "ok"
             return result
         except (httpx.HTTPError, OSError, ValueError, RecursionError) as exc:
             outcome = type(exc).__name__
-            raise AnalyzerUnavailable("Проверка T-Decision не завершена") from exc
+            raise TDecisionUnavailable("Проверка T-Decision не завершена") from exc
         finally:
             elapsed = perf_counter() - started
             ANALYSIS_DURATION.labels(layer="tdecision").observe(elapsed)
             logger.log(
                 logging.INFO if outcome == "ok" else logging.WARNING,
-                "request_id=%s stage=tdecision rules=%s status=%s outcome=%s elapsed=%.3fs",
+                "request_id=%s stage=tdecision rules=%s status=%s outcome=%s elapsed=%.3fs "
+                "message_chars=%d body_bytes=%s",
                 request_id, self.policy.version, status, outcome, elapsed,
+                len(message), len(body) if body is not None else "-",
             )
 
     async def analyze(

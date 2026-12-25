@@ -2,5 +2,5 @@ apiVersion: v2
 name: guardrails-orchestrator
 description: OpenAI/Anthropic proxy with Presidio and T-Decision via Bifrost
 type: application
-version: 0.4.2
-appVersion: "0.4.2"
+version: 0.4.3
+appVersion: "0.4.3"

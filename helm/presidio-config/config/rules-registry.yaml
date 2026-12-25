@@ -49,7 +49,8 @@ recognizers:
     supported_language: ru
     patterns:
       - name: passport_number
-        regex: "(?<!\\d)\\d{4}[ -]?\\d{6}(?!\\d)"
+        # Exclude only integer timestamps in JSON metadata, not quoted or formatted numbers.
+        regex: '(?<!\d)(?!(?<=[{,]\s*"(?:created_at|updated_at)"\s*:\s*)\d{10}\s*[,}])\d{4}[ -]?\d{6}(?!\d)'
         score: 0.70
     context: [паспорт]
   - name: ru_snils

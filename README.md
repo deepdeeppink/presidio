@@ -4,7 +4,7 @@
 
 Внутренний сервис для проверки исходящих запросов сотрудников Банка к внешним LLM. Сервис либо передаёт запрос внешней модели **без изменений** и возвращает её ответ, либо отклоняет запрос с указанием нарушенных правил.
 
-Второй уровень использует локальную T-Decision-1-9B-FP8 через Bifrost. [Подготовка и обновление оркестратора до 0.4.2](TDECISION.md).
+Второй уровень использует локальную T-Decision-1-9B-FP8 через Bifrost. [Подготовка и обновление оркестратора до 0.4.3](TDECISION.md).
 
 ## 1. Цели и принципы
 
@@ -487,7 +487,7 @@ helm/
 
 ```bash
 docker build -t deepdeeppink/presidio-analyzer-ext:0.4.0 images/presidio
-docker build -t deepdeeppink/presidio-orchestrator:0.4.2 images/orchestrator
+docker build -t deepdeeppink/presidio-orchestrator:0.4.3 images/orchestrator
 ```
 
 `presidio-config` не содержит workloads и устанавливается перед остальными чартами. `presidio` и `orchestrator` монтируют созданные им ConfigMaps и не содержат дубликатов правил. При изменении конфигурации необходимо обновить `configRevision` в values deployment-чартов для перезапуска pod. Argo CD Application создаётся отдельно и не входит в этот репозиторий.
