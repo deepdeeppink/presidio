@@ -1,6 +1,15 @@
 import json
 
 
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailer", "transfer-encoding", "upgrade",
+}
+SKIPPED_REQUEST = HOP_BY_HOP | {
+    "host", "content-length", "authorization", "x-api-key", "x-model-provider", "x-bf-vk",
+}
+
+
 def _unique_object(pairs: list[tuple]) -> dict:
     result = dict(pairs)
     if len(result) != len(pairs):

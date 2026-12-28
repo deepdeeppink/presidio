@@ -3,7 +3,7 @@ replicaCount: 1
 configRevision: "6"
 image:
   repository: docker.io/deepdeeppink/presidio-orchestrator
-  tag: "0.4.4"
+  tag: "0.4.5"
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: guardrails
@@ -40,6 +40,18 @@ orchestrator:
       memory: 1Gi
 targetLlm:
   url: http://target-llm.default.svc.cluster.local:8000
+  # Override same-name client headers for the target only. Use strings, no secrets.
+  headers: {}
+    # User-Agent: "BankGateway/1.0"
+    # X-Client-Name: "assistant"
+  # Top-level defaults for generation requests. Client fields take precedence.
+  # To enable the example, replace {} with the indented fields below.
+  extraParams: {}
+    # tools:
+    #   - type: web_search
+    #     force_search: true
+    #     max_keyword: 2
+    # tool_choice: auto
   connectTimeout: 10s
   readTimeout: 120s
   tlsVerify: true

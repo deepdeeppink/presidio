@@ -1,3 +1,4 @@
+import json
 import logging
 from contextlib import AsyncExitStack
 from time import perf_counter
@@ -7,26 +8,32 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from .config import Settings
-from .errors import UpstreamTimeout, UpstreamUnavailable
+from .errors import ContentAnalysisError, UpstreamTimeout, UpstreamUnavailable
 from .metrics import UPSTREAM_DURATION
-from .net import api_url
+from .net import HOP_BY_HOP, SKIPPED_REQUEST, api_url, strict_json
 
 
-_HOP_BY_HOP = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-}
-_SKIPPED_REQUEST = _HOP_BY_HOP | {
-    "host", "content-length", "authorization", "x-api-key", "x-model-provider", "x-bf-vk",
-}
 _GENERATION_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages")
 logger = logging.getLogger(__name__)
+
+
+def _with_defaults(request: Request, body: bytes, defaults: dict) -> bytes:
+    if not defaults or request.method != "POST" or not request.url.path.rstrip("/").endswith(_GENERATION_PATHS):
+        return body
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/json" and not media_type.endswith("+json"):
+        return body
+    # The extractor already validated non-empty JSON. Preserve the client's exact
+    # encoding (including numeric precision) by inserting only missing members.
+    payload = strict_json(body) if body else None
+    if not isinstance(payload, dict):
+        raise ContentAnalysisError("Для параметров генерации требуется JSON-объект")
+    missing = {key: value for key, value in defaults.items() if key not in payload}
+    if not missing:
+        return body
+    members = json.dumps(missing, separators=(",", ":"), allow_nan=False).encode("ascii")[1:-1]
+    end = body.rindex(b"}")
+    return body[:end] + (b"," if payload else b"") + members + body[end:]
 
 
 class LLMProxy:
@@ -34,12 +41,15 @@ class LLMProxy:
         self.settings = settings
 
     async def forward(self, request: Request, raw_body: bytes, *, request_id: str) -> StreamingResponse:
+        raw_body = _with_defaults(request, raw_body, self.settings.target_llm_extra_params)
         url = api_url(self.settings.target_llm_url, request.url.path)
         query = request.scope.get("query_string", b"")
         if query:
             url += "?" + query.decode("latin-1")
-        skipped = _SKIPPED_REQUEST | {self.settings.session_header.lower()}
+        overrides = self.settings.target_llm_headers
+        skipped = SKIPPED_REQUEST | {self.settings.session_header.lower()} | overrides.keys()
         headers = [(key, value) for key, value in request.headers.items() if key.lower() not in skipped]
+        headers.extend(overrides.items())
         # We relay raw bytes. Do not advertise HTTPX's decoders on the caller's behalf.
         if "accept-encoding" not in request.headers:
             headers.append(("accept-encoding", "identity"))
@@ -88,7 +98,7 @@ class LLMProxy:
                 raise UpstreamTimeout() from exc
             raise UpstreamUnavailable() from exc
         response_headers = {
-            key: value for key, value in response.headers.items() if key.lower() not in _HOP_BY_HOP
+            key: value for key, value in response.headers.items() if key.lower() not in HOP_BY_HOP
         }
 
         async def stream():

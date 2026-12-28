@@ -88,6 +88,10 @@ spec:
               value: {{ .Values.orchestrator.responseStartTimeout | quote }}
             - name: TARGET_LLM_URL
               value: {{ .Values.targetLlm.url | quote }}
+            - name: TARGET_LLM_HEADERS
+              value: {{ .Values.targetLlm.headers | mustToJson | replace "$" "$$" | quote }}
+            - name: TARGET_LLM_EXTRA_PARAMS
+              value: {{ .Values.targetLlm.extraParams | mustToJson | replace "$" "$$" | quote }}
             - name: TARGET_LLM_CONNECT_TIMEOUT
               value: {{ .Values.targetLlm.connectTimeout | quote }}
             - name: TARGET_LLM_READ_TIMEOUT

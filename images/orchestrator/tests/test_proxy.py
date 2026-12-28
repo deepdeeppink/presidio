@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+import json
 import os
 import threading
 import time
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from guardrails.errors import ConfigurationError
 from guardrails.models import SegmentAnalysis
 
 
@@ -17,6 +19,7 @@ class Target(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.requests.append((self.path, body))
+        self.server.last_headers = self.headers
         mode = self.server.mode
         if mode == "slow_headers":
             time.sleep(1)
@@ -69,10 +72,12 @@ class ProxyTest(unittest.TestCase):
         self.headers = {"Content-Type": "application/json", "X-Request-Id": "test-001"}
         self.path = "/v1/chat/completions"
 
-    def client(self, deadline="10s", concurrency=2):
+    def client(self, deadline="10s", concurrency=2, params="{}", target_headers="{}"):
         env = dict.fromkeys(("PRESIDIO_RULES_URL", "BIFROST_URL", "TIKA_URL"), "http://localhost")
         env.update(
             BIFROST_VK="internal-test",
+            TARGET_LLM_EXTRA_PARAMS=params,
+            TARGET_LLM_HEADERS=target_headers,
             TARGET_LLM_URL=f"http://127.0.0.1:{self.server.server_port}/v1",
             TARGET_LLM_KEY="private-key", FILE_SIZE_LIMIT="1000",
             TARGET_LLM_READ_TIMEOUT="250ms", RESPONSE_START_TIMEOUT=deadline,
@@ -89,6 +94,50 @@ class ProxyTest(unittest.TestCase):
 
         app.state.cascade.client.analyze = allow
         return self.enterContext(TestClient(app))
+
+    def test_target_headers_override_client_once(self):
+        client = self.client(target_headers='{"User-Agent":"BankGateway/1.0","X-Client-Name":"assistant"}')
+        headers = self.headers | {"user-agent": "original", "X-Other": "keep"}
+        with self.assertLogs("guardrails", level="INFO") as logs:
+            response = client.post(self.path, content=self.body, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        sent = self.server.last_headers
+        self.assertEqual(sent.get_all("User-Agent"), ["BankGateway/1.0"])
+        self.assertEqual(sent["X-Client-Name"], "assistant")
+        self.assertEqual(sent["X-Other"], "keep")
+        self.assertEqual(sent["Authorization"], "Bearer private-key")
+        self.assertEqual(self.server.requests, [(self.path, self.body)])
+        self.assertNotIn("BankGateway", "\n".join(logs.output))
+
+    def test_invalid_target_headers_fail_at_startup(self):
+        for headers in ("[]", "{", '{"X":1}', '{"X":"a","x":"b"}', '{"Bad Name":"a"}',
+                        '{"X":"a\\r\\nb"}', '{"Authorization":"a"}', '{"Content-Length":"1"}',
+                        '{"X-Session-Id":"a"}', '{"X-BF-VK":"a"}'):
+            with self.subTest(headers=headers), self.assertRaises(ConfigurationError):
+                self.client(target_headers=headers)
+
+    def test_generation_defaults(self):
+        params = {"tools": [{"type": "web_search", "force_search": True, "max_keyword": 2}],
+                  "tool_choice": "auto", "stream": True}
+        client = self.client(params=json.dumps(params))
+        for path in (self.path, "/v1/messages", "/v1/responses", "/v1/completions"):
+            response = client.post(path, content=self.body, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            sent = self.server.requests[-1][1]
+            self.assertEqual(json.loads(sent), params | json.loads(self.body))
+            self.assertTrue(sent.startswith(self.body[:-1]))
+
+    def test_defaults_leave_client_tools_and_other_endpoints_untouched(self):
+        client = self.client(params='{"tools":[{"type":"web_search"}],"tool_choice":"auto"}')
+        body = self.body[:-1] + b', "tools": [], "tool_choice": "none"}'
+        client.post(self.path, content=body, headers=self.headers)
+        client.post("/v1/embeddings", content=self.body, headers=self.headers)
+        self.assertEqual(self.server.requests, [(self.path, body), ("/v1/embeddings", self.body)])
+
+    def test_invalid_defaults_fail_at_startup(self):
+        for params in ("[]", "{", '{"messages":[]}', '{"x":1,"x":2}', '{"x":1e999}'):
+            with self.subTest(params=params), self.assertRaises(ConfigurationError):
+                self.client(params=params)
 
     def test_request_and_response_unchanged_with_stage_logs(self):
         client = self.client()

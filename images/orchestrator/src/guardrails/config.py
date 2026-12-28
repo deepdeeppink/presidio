@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import ssl
@@ -7,10 +8,49 @@ from typing import Mapping
 from urllib.parse import urlparse
 
 from .errors import ConfigurationError
+from .net import SKIPPED_REQUEST, strict_json
 
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)(ms|s|m)$")
 MAX_BODY_BYTES = 262_144
+
+
+def _target_headers(env: Mapping[str, str]) -> dict[str, str]:
+    try:
+        headers = strict_json(env.get("TARGET_LLM_HEADERS", "{}"))
+    except (ValueError, RecursionError):
+        raise ConfigurationError("Некорректный JSON в TARGET_LLM_HEADERS") from None
+    if not isinstance(headers, dict):
+        raise ConfigurationError("TARGET_LLM_HEADERS должен быть JSON-объектом")
+    reserved = SKIPPED_REQUEST | {
+        "content-type", "content-encoding", "accept-encoding", "proxy-connection",
+        env.get("SESSION_HEADER", "X-Session-Id").lower(),
+        env.get("REQUEST_ID_HEADER", "X-Request-Id").lower(),
+    }
+    result = {}
+    for name, value in headers.items():
+        key = name.lower()
+        if (key in reserved or key in result or not re.fullmatch(r"[a-zA-Z0-9!#$%&'*+.^_`|~-]+", name)
+                or not isinstance(value, str) or not re.fullmatch(r"[ -~]*", value) or value != value.strip()):
+            raise ConfigurationError("Недопустимый или повторяющийся заголовок в TARGET_LLM_HEADERS")
+        result[key] = value
+    return result
+
+
+def _target_params(env: Mapping[str, str]) -> dict:
+    try:
+        params = strict_json(env.get("TARGET_LLM_EXTRA_PARAMS", "{}"))
+        json.dumps(params, allow_nan=False)
+    except (ValueError, RecursionError):
+        raise ConfigurationError("Некорректный JSON в TARGET_LLM_EXTRA_PARAMS") from None
+    if not isinstance(params, dict):
+        raise ConfigurationError("TARGET_LLM_EXTRA_PARAMS должен быть JSON-объектом")
+    if params.keys() & {
+        "messages", "input", "prompt", "system", "instructions", "content", "text", "output",
+        "files", "attachments", "file", "document", "documents", "input_file",
+    }:
+        raise ConfigurationError("TARGET_LLM_EXTRA_PARAMS не может задавать содержимое запроса")
+    return params
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -82,6 +122,8 @@ class Settings:
     ca_secret_name: str
     ca_secret_key: str
     ca_bundle_path: str
+    target_llm_extra_params: dict = field(default_factory=dict, repr=False)
+    target_llm_headers: dict[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -133,6 +175,8 @@ class Settings:
             presidio_tls_verify=_bool(env, "PRESIDIO_TLS_VERIFY", True),
             response_start_timeout=_duration(env, "RESPONSE_START_TIMEOUT", "140s"),
             target_llm_url=_url(_required(env, "TARGET_LLM_URL"), "TARGET_LLM_URL"),
+            target_llm_extra_params=_target_params(env),
+            target_llm_headers=_target_headers(env),
             target_llm_key=_required(env, "TARGET_LLM_KEY"),
             target_connect_timeout=_duration(env, "TARGET_LLM_CONNECT_TIMEOUT", "10s"),
             target_read_timeout=_duration(env, "TARGET_LLM_READ_TIMEOUT", "120s"),
