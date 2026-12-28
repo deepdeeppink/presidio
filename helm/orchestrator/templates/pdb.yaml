@@ -2,10 +2,12 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: guardrails-orchestrator
+  name: {{ include "ai-guardrails.resourceName" . }}
+  labels:
+    {{- include "ai-guardrails.labels" . | nindent 4 }}
 spec:
   minAvailable: 1
   selector:
     matchLabels:
-      app.kubernetes.io/component: orchestrator
+      {{- include "ai-guardrails.selector" . | nindent 6 }}
 {{- end }}

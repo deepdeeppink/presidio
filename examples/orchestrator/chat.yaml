@@ -1,0 +1,6 @@
+instanceName: chat
+targetLlm:
+  url: http://chat-llm:8000
+  secretKey: target-llm-chat
+  headers:
+    User-Agent: "BankGateway/1.0"

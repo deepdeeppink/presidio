@@ -1,0 +1,4 @@
+instanceName: code
+targetLlm:
+  url: http://code-llm:8000
+  secretKey: target-llm-code

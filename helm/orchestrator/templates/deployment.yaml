@@ -1,7 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: guardrails-orchestrator
+  name: {{ include "ai-guardrails.resourceName" . }}
   labels:
     {{- include "ai-guardrails.labels" . | nindent 4 }}
     app.kubernetes.io/component: orchestrator
@@ -9,8 +9,7 @@ spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "ai-guardrails.name" . }}
-      app.kubernetes.io/component: orchestrator
+      {{- include "ai-guardrails.selector" . | nindent 6 }}
   template:
     metadata:
       annotations:
@@ -116,7 +115,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.existingSecret }}
-                  key: target-llm-key
+                  key: {{ required "targetLlm.secretKey is required" .Values.targetLlm.secretKey | quote }}
           readinessProbe:
             httpGet:
               path: /health/ready

@@ -478,7 +478,27 @@ Presidio использует язык `ru` и встроенный движок
 
 При первом развёртывании синхронизируйте `presidio-config`, затем `presidio` и `orchestrator`. При изменении ConfigMap обновляйте `configRevision` у потребителей, поскольку файлы с `subPath` требуют перезапуска подов. Порядок обновления описан в [инструкции](TDECISION.md).
 
-Оркестратор читает из Secret `guardrails` поля `target-llm-key` и `bifrost-vk`. Сертификат остаётся в Secret `ca`.
+По умолчанию оркестратор читает из Secret `guardrails` поля `target-llm-key` и `bifrost-vk`. Сертификат остаётся в Secret `ca`.
+
+### 9.9. Несколько оркестраторов в одном namespace
+
+Установите `presidio-config` и `presidio` один раз. Для каждого endpoint создайте отдельный Helm-релиз или Argo CD Application с путём `helm/orchestrator`, своим файлом values и уникальным `instanceName`. В Argo CD укажите в `helm.valueFiles` путь относительно чарта, например `../../examples/orchestrator/chat.yaml`.
+
+| Values | Адрес для клиента в том же namespace | Целевая модель | Поле Secret `guardrails` |
+|---|---|---|---|
+| [chat.yaml](examples/orchestrator/chat.yaml) | `http://guardrails-orchestrator-chat:8080` | `http://chat-llm:8000` | `target-llm-chat` |
+| [code.yaml](examples/orchestrator/code.yaml) | `http://guardrails-orchestrator-code:8080` | `http://code-llm:8000` | `target-llm-code` |
+
+Замените адреса в примерах и подготовьте оба ключа в Secret вместе с общим `bifrost-vk`. Для раздельных Secret задайте `existingSecret` в каждом файле и добавьте в каждый Secret ключи Bifrost и соответствующей модели. Заголовки и параметры генерации настраиваются отдельно в каждом релизе.
+
+```bash
+helm upgrade --install orch-chat helm/orchestrator -n "$NS" -f examples/orchestrator/chat.yaml
+helm upgrade --install orch-code helm/orchestrator -n "$NS" -f examples/orchestrator/code.yaml
+```
+
+Чарт 0.4.6 использует образ 0.4.5. Сначала обновите существующий релиз с прежними значениями и пустым `instanceName`, чтобы сохранить адрес `guardrails-orchestrator` и ограничить старый PodDisruptionBudget подами этого релиза. Для дополнительных установок используйте суффикс до 39 символов из строчных латинских букв, цифр и внутренних дефисов. Он определяет имена Deployment, Service и PodDisruptionBudget (при нескольких репликах), а также метку для их селекторов. При заданном суффиксе `nameOverride` игнорируется. Изменение суффикса меняет адрес сервиса.
+
+Все экземпляры обращаются к `http://presidio:3000` по умолчанию и монтируют одну ConfigMap `guardrails-entities`. При изменении общих правил обновите `configRevision` у Presidio и всех оркестраторов. При расчёте нагрузки на Presidio учитывайте сумму параллельных вызовов от всех реплик.
 
 ## 10. Журналы и трассировки
 

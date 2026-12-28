@@ -1,4 +1,7 @@
 nameOverride: ""
+# Unique suffix per additional release, e.g. "chat" -> guardrails-orchestrator-chat.
+# Leave empty for the existing guardrails-orchestrator installation.
+instanceName: ""
 replicaCount: 1
 configRevision: "6"
 image:
@@ -40,6 +43,8 @@ orchestrator:
       memory: 1Gi
 targetLlm:
   url: http://target-llm.default.svc.cluster.local:8000
+  # Key in existingSecret for this endpoint.
+  secretKey: target-llm-key
   # Override same-name client headers for the target only. Use strings, no secrets.
   headers: {}
     # User-Agent: "BankGateway/1.0"
